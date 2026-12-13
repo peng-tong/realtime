@@ -1,0 +1,50 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "realtime-voice-assistant"
+version = "0.1.0"
+description = "A low-latency Qwen realtime voice assistant with a provider-neutral WebSocket API."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi>=0.115",
+  "httpx>=0.27",
+  "langchain>=1.0",
+  "langchain-core>=1.0",
+  "pydantic>=2.8",
+  "pydantic-settings>=2.4",
+  "python-dotenv>=1.0",
+  "sounddevice>=0.5",
+  "tzdata>=2025.2",
+  "uvicorn[standard]>=0.30",
+  "websockets>=14",
+]
+
+[project.scripts]
+realtime-server = "realtime_assistant.server.app:main"
+realtime-desktop = "realtime_assistant.desktop.app:main"
+
+[dependency-groups]
+dev = [
+  "pytest>=8",
+  "pytest-asyncio>=0.24",
+  "ruff>=0.8",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/realtime_assistant"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+

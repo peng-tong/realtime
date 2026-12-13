@@ -1,0 +1,138 @@
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import uvicorn
+from fastapi import FastAPI, WebSocket
+from fastapi.middleware.cors import CORSMiddleware
+
+from realtime_assistant.config import Settings, get_settings
+from realtime_assistant.memory import SessionStore, session_store
+from realtime_assistant.protocol import StartOptions
+from realtime_assistant.server.bridge import ProviderFactory, SessionBridge
+from realtime_assistant.tools import DEFAULT_TOOLS, tool_names
+
+logger = logging.getLogger(__name__)
+
+
+def create_app(
+    *,
+    settings: Settings | None = None,
+    sessions: SessionStore | None = None,
+    tools: tuple[Any, ...] | list[Any] | None = None,
+    provider_factory: ProviderFactory | None = None,
+) -> FastAPI:
+    resolved_settings = settings or get_settings()
+    resolved_sessions = sessions or session_store
+    resolved_tools = tuple(DEFAULT_TOOLS if tools is None else tools)
+
+    app = FastAPI(
+        title="Realtime Voice Assistant",
+        version="0.1.0",
+        description="Qwen-Audio-Realtime backend with a provider-neutral WebSocket protocol.",
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=resolved_settings.cors_origin_list,
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    app.state.settings = resolved_settings
+    app.state.sessions = resolved_sessions
+    app.state.tools = resolved_tools
+    app.state.provider_factory = provider_factory
+
+    @app.get("/")
+    async def root() -> dict[str, Any]:
+        return {
+            "name": "realtime-voice-assistant",
+            "version": "0.1.0",
+            "docs": "/docs",
+            "config": "/api/config",
+            "health": "/api/health",
+            "websocket": "/ws/conversation",
+        }
+
+    @app.get("/api/health")
+    async def health() -> dict[str, Any]:
+        return {
+            "status": "ok" if resolved_settings.is_configured else "degraded",
+            "configured": resolved_settings.is_configured,
+            "model": resolved_settings.realtime_model,
+            "provider": "dashscope",
+        }
+
+    @app.get("/api/config")
+    async def config() -> dict[str, Any]:
+        names = tool_names(resolved_tools) if resolved_settings.realtime_enable_tools else []
+        return resolved_settings.public_config(tools=names)
+
+    @app.get("/api/protocol")
+    async def protocol() -> dict[str, Any]:
+        return {
+            "start_schema": StartOptions.model_json_schema(),
+            "client_messages": [
+                {"type": "start", "description": "必须是连接后的第一条文本消息"},
+                {"type": "binary", "description": "16kHz/16bit/单声道 PCM，建议每 100ms 一包"},
+                {"type": "commit", "description": "手动提交音频并触发推理"},
+                {"type": "cancel", "description": "取消当前模型回复并清空播放"},
+                {"type": "text", "description": "发送文字消息，字段 text"},
+                {"type": "ping", "description": "应用层心跳"},
+            ],
+            "server_messages": [
+                {"type": "ready"},
+                {"type": "state"},
+                {"type": "transcript"},
+                {"type": "speech_started"},
+                {"type": "playback_clear"},
+                {"type": "response_done"},
+                {"type": "tool"},
+                {"type": "error"},
+                {"type": "binary", "description": "24kHz/16bit/单声道 PCM 音频"},
+            ],
+        }
+
+    @app.get("/api/sessions/{session_id}/messages")
+    async def session_messages(session_id: str) -> dict[str, Any]:
+        memory = resolved_sessions.get(session_id)
+        if memory is None:
+            return {"session_id": session_id, "messages": []}
+        return {"session_id": session_id, "messages": memory.snapshot()}
+
+    @app.websocket("/ws/conversation")
+    async def websocket_conversation(websocket: WebSocket) -> None:
+        bridge = SessionBridge(
+            websocket=websocket,
+            settings=resolved_settings,
+            sessions=resolved_sessions,
+            tools=resolved_tools,
+            provider_factory=provider_factory,
+        )
+        await bridge.run()
+
+    return app
+
+
+app = create_app()
+
+
+def main() -> None:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    settings = get_settings()
+    uvicorn.run(
+        "realtime_assistant.server.app:app",
+        host=settings.server_host,
+        port=settings.server_port,
+        reload=False,
+    )
+
+
+if __name__ == "__main__":
+    main()
+
