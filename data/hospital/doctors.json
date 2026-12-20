@@ -1,0 +1,23 @@
+[
+  {"code": "doc-im-01", "name": "张明远", "title": "主任医师", "department_code": "general-internal", "specialties": ["高血压", "糖尿病", "慢性病管理"], "profile": "擅长常见内科疾病和慢性病长期管理。", "languages": ["中文"]},
+  {"code": "doc-im-02", "name": "李静", "title": "副主任医师", "department_code": "general-internal", "specialties": ["发热", "咳嗽", "呼吸道感染"], "profile": "擅长发热、咳嗽和呼吸系统常见病。", "languages": ["中文"]},
+  {"code": "doc-surg-01", "name": "王海峰", "title": "主任医师", "department_code": "general-surgery", "specialties": ["疝气", "胆囊", "普外科"], "profile": "擅长普外科常见疾病和术后随访。", "languages": ["中文"]},
+  {"code": "doc-surg-02", "name": "陈晓雨", "title": "主治医师", "department_code": "general-surgery", "specialties": ["外伤", "体表肿物", "伤口处理"], "profile": "擅长外伤、伤口和体表肿物评估。", "languages": ["中文"]},
+  {"code": "doc-ped-01", "name": "刘子涵", "title": "主任医师", "department_code": "pediatrics", "specialties": ["儿童发热", "呼吸道感染", "儿童保健"], "profile": "擅长儿童常见病和生长发育咨询。", "languages": ["中文"]},
+  {"code": "doc-ped-02", "name": "赵文博", "title": "主治医师", "department_code": "pediatrics", "specialties": ["儿童腹泻", "呕吐", "新生儿随访"], "profile": "擅长儿童消化系统问题和新生儿随访。", "languages": ["中文"]},
+  {"code": "doc-obgyn-01", "name": "孙悦", "title": "主任医师", "department_code": "obgyn", "specialties": ["孕期保健", "产检", "高危妊娠"], "profile": "擅长孕期保健和产科常见问题。", "languages": ["中文"]},
+  {"code": "doc-obgyn-02", "name": "周启航", "title": "副主任医师", "department_code": "obgyn", "specialties": ["月经不调", "痛经", "妇科炎症"], "profile": "擅长妇科常见病和生殖健康咨询。", "languages": ["中文"]},
+  {"code": "doc-derm-01", "name": "吴佳宁", "title": "主任医师", "department_code": "dermatology", "specialties": ["湿疹", "荨麻疹", "过敏性皮肤病"], "profile": "擅长过敏性皮肤病和慢性湿疹管理。", "languages": ["中文"]},
+  {"code": "doc-derm-02", "name": "郑思远", "title": "主治医师", "department_code": "dermatology", "specialties": ["痤疮", "脱发", "皮肤肿物"], "profile": "擅长痤疮、脱发和皮肤肿物评估。", "languages": ["中文"]},
+  {"code": "doc-eye-01", "name": "冯若琳", "title": "主任医师", "department_code": "ophthalmology", "specialties": ["白内障", "青光眼", "视力下降"], "profile": "擅长白内障、青光眼和老年眼病。", "languages": ["中文"]},
+  {"code": "doc-eye-02", "name": "何俊", "title": "主治医师", "department_code": "ophthalmology", "specialties": ["眼红", "干眼", "屈光问题"], "profile": "擅长眼表疾病和常见视力问题。", "languages": ["中文"]},
+  {"code": "doc-ent-01", "name": "许安然", "title": "副主任医师", "department_code": "ent", "specialties": ["鼻炎", "鼻窦炎", "咽喉炎"], "profile": "擅长鼻部和咽喉常见疾病。", "languages": ["中文"]},
+  {"code": "doc-ent-02", "name": "马骁", "title": "主治医师", "department_code": "ent", "specialties": ["耳鸣", "眩晕", "中耳炎"], "profile": "擅长耳部疾病和眩晕评估。", "languages": ["中文"]},
+  {"code": "doc-dent-01", "name": "林嘉", "title": "主任医师", "department_code": "dentistry", "specialties": ["牙体牙髓", "补牙", "根管治疗"], "profile": "擅长牙体牙髓疾病和根管治疗。", "languages": ["中文"]},
+  {"code": "doc-dent-02", "name": "高远", "title": "主治医师", "department_code": "dentistry", "specialties": ["拔牙", "智齿", "口腔外科"], "profile": "擅长拔牙、智齿和口腔小手术。", "languages": ["中文"]},
+  {"code": "doc-em-01", "name": "罗晴", "title": "主任医师", "department_code": "emergency", "specialties": ["急危重症", "胸痛", "呼吸困难"], "profile": "擅长急危重症快速评估。", "languages": ["中文"]},
+  {"code": "doc-em-02", "name": "唐宇", "title": "主治医师", "department_code": "emergency", "specialties": ["外伤", "急性腹痛", "发热"], "profile": "擅长急诊常见问题处理。", "languages": ["中文"]},
+  {"code": "doc-tcm-01", "name": "谢宁", "title": "主任医师", "department_code": "tcm", "specialties": ["失眠", "脾胃调理", "慢性疲劳"], "profile": "擅长中医辨证和体质调理。", "languages": ["中文"]},
+  {"code": "doc-tcm-02", "name": "韩雪", "title": "主治医师", "department_code": "tcm", "specialties": ["针灸", "颈肩腰腿痛", "中医康复"], "profile": "擅长针灸和中医康复咨询。", "languages": ["中文"]}
+]
+

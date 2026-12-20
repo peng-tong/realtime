@@ -1,0 +1,29 @@
+name: hospital-cs
+
+services:
+  pgvector:
+    image: pgvector/pgvector:pg17
+    container_name: hospital-pgvector
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${HOSPITAL_PG_ADMIN_USER:-hospital_admin}
+      POSTGRES_PASSWORD: ${HOSPITAL_PG_ADMIN_PASSWORD:?set HOSPITAL_PG_ADMIN_PASSWORD}
+      POSTGRES_DB: postgres
+      HOSPITAL_OPS_DB: ${HOSPITAL_OPS_DB:-hospital_ops}
+      HOSPITAL_OPS_USER: ${HOSPITAL_OPS_USER:-hospital_ops}
+      HOSPITAL_OPS_PASSWORD: ${HOSPITAL_OPS_PASSWORD:?set HOSPITAL_OPS_PASSWORD}
+      HOSPITAL_KB_DB: ${HOSPITAL_KB_DB:-hospital_kb}
+      HOSPITAL_KB_USER: ${HOSPITAL_KB_USER:-hospital_kb}
+      HOSPITAL_KB_PASSWORD: ${HOSPITAL_KB_PASSWORD:?set HOSPITAL_KB_PASSWORD}
+    ports:
+      - "127.0.0.1:${HOSPITAL_PG_PORT:-5433}:5432"
+    volumes:
+      - ./data:/var/lib/postgresql/data
+      - ./init:/docker-entrypoint-initdb.d:ro
+    shm_size: 256mb
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+

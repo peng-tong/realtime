@@ -1,0 +1,213 @@
+[
+  {
+    "source_id": "hospital-profile",
+    "title": "和安医院基本信息",
+    "category": "hospital_info",
+    "department_code": null,
+    "content": "和安医院是个人学习使用的虚构医院。地址是示例市安宁区健康路 88 号。门诊时间为每天 08:00 到 17:00，急诊 24 小时开放。总机是 000-0000-1000，急救电话是 120。所有医生、排班、预约和联系方式均为模拟数据，不提供真实医疗服务。"
+  },
+  {
+    "source_id": "department-routing",
+    "title": "科室推荐原则",
+    "category": "routing",
+    "department_code": null,
+    "content": "科室推荐不是诊断。客服应先询问主要不适、持续时间、严重程度、年龄和相关伴随症状。儿童优先考虑儿科，孕期问题优先考虑妇产科，急危重症直接建议急诊。回答时使用“建议就诊科室”和“可能需要排除”的表述，不说用户一定患了某种疾病。"
+  },
+  {
+    "source_id": "emergency-rules",
+    "title": "红旗症状和急诊处理",
+    "category": "emergency",
+    "department_code": "emergency",
+    "content": "胸痛或胸闷伴大汗、呼吸困难、恶心或晕厥，突然口角歪斜、说话不清或一侧肢体无力，严重呼吸困难、口唇发紫，大量出血、呕血、咯血、黑便，意识不清、晕厥、抽搐，孕期出血或胎动异常，儿童抽搐或叫不醒，中毒、误服或自伤风险，严重外伤，均应立即拨打 120 或前往急诊。客服不应继续推荐普通门诊或预约。"
+  },
+  {
+    "source_id": "appointment-policy",
+    "title": "模拟预约规则",
+    "category": "appointment",
+    "department_code": null,
+    "content": "本系统只做模拟预约。预约前必须读回科室、医生、日期、时间、号源类型和费用，并让用户明确确认。确认后生成 DEMO 开头的预约号。号源预占有效期为十分钟，过期会自动释放。匿名演示不需要真实身份证、手机号或就诊卡。不要把演示预约说成真实医院挂号。"
+  },
+  {
+    "source_id": "cancel-policy",
+    "title": "取消和改约规则",
+    "category": "appointment",
+    "department_code": null,
+    "content": "模拟预约可以取消。取消前需要根据 DEMO 预约号复述医生和就诊时间，并得到用户明确确认，取消后号源会释放。本演示没有独立改约工具，改约按先查询并确认新号源、再取消旧预约处理。客服不能在新号源未确认前先取消旧预约。所有预约和取消操作都会写入模拟审计记录。"
+  },
+  {
+    "source_id": "visit-preparation",
+    "title": "就诊前准备",
+    "category": "preparation",
+    "department_code": null,
+    "content": "一般就诊建议携带既往病历、检查报告、正在使用的药物清单和过敏史。需要空腹的抽血或影像检查，通常要求前一天清淡饮食并按医院要求禁食；具体时间以检查单为准。儿童就诊建议带预防接种本和常用药清单。孕期就诊建议带产检本。"
+  },
+  {
+    "source_id": "pediatrics-guide",
+    "title": "儿科就诊提示",
+    "category": "department_guide",
+    "department_code": "pediatrics",
+    "content": "儿科服务 0 到 14 岁儿童。发热儿童需要询问年龄、体温、持续时间和精神状态。出现抽搐、呼吸困难、叫不醒、精神明显变差、持续呕吐或脱水表现时，应建议儿科急诊。普通皮疹、咳嗽、腹泻可以先推荐儿科门诊。"
+  },
+  {
+    "source_id": "obgyn-guide",
+    "title": "妇产科就诊提示",
+    "category": "department_guide",
+    "department_code": "obgyn",
+    "content": "妇产科处理月经问题、痛经、妇科炎症、孕期检查、产后随访和避孕咨询。孕期出血、明显腹痛、胎动减少或消失属于急症，应立即联系产科急诊。普通月经不调、白带异常和产检可以预约妇产科门诊。"
+  },
+  {
+    "source_id": "fever-clinic",
+    "title": "发热就诊流程",
+    "category": "visit_guide",
+    "department_code": null,
+    "content": "发热患者先询问体温、持续时间、咳嗽、咽痛、腹泻、皮疹和精神状态。儿童优先儿科，成人可先内科。伴随呼吸困难、意识异常、抽搐、明显脱水或高热不退时，应尽快急诊评估。进入医院后按指引测量体温并佩戴口罩。"
+  },
+  {
+    "source_id": "insurance-invoice",
+    "title": "医保和发票",
+    "category": "visit_guide",
+    "department_code": null,
+    "content": "本演示系统不处理真实医保结算，也不生成真实发票。实际医院通常需要医保卡、电子医保凭证或就诊卡。发票领取、电子发票下载和医保报销政策以医院收费窗口为准。演示中只能回答模拟流程，不能承诺报销比例。"
+  },
+  {
+    "source_id": "reports",
+    "title": "检查报告领取",
+    "category": "visit_guide",
+    "department_code": null,
+    "content": "检查报告领取时间取决于检查项目。血液检查、影像检查和病理检查的出具时间不同。演示系统不提供真实报告查询。实际医院通常支持自助机、公众号或窗口领取。客服不应猜测报告结果或解读检查数值。"
+  },
+  {
+    "source_id": "parking-accessibility",
+    "title": "停车和无障碍服务",
+    "category": "visit_guide",
+    "department_code": null,
+    "content": "和安医院虚构地址为例示市安宁区健康路 88 号。模拟地下停车场位于门诊楼西侧，车位有限，建议提前到达。门诊楼一层设轮椅租借和无障碍通道。需要陪护、轮椅或特殊协助时，可提前联系总机 000-0000-1000。"
+  },
+  {
+    "source_id": "doctor-selection",
+    "title": "医生推荐原则",
+    "category": "policy",
+    "department_code": null,
+    "content": "医生推荐应优先考虑专长匹配、号源可用、院区距离和患者意愿，不按广告费、付费排序或虚构人气推荐。可以说明医生的职称、擅长方向和可预约时间，但不能保证疗效。用户指定医生时，先查该医生是否属于建议科室并是否有号源。"
+  },
+  {
+    "source_id": "internal-medicine-guide",
+    "title": "内科常见问题",
+    "category": "department_guide",
+    "department_code": "general-internal",
+    "content": "内科适合成人发热、咳嗽、感冒、头痛、头晕、乏力、血压血糖管理、腹痛腹泻和慢性病随访。胸痛、严重呼吸困难、意识异常等红旗症状应直接急诊。内科医生会根据病史决定是否需要进一步检查。"
+  },
+  {
+    "source_id": "surgery-guide",
+    "title": "外科常见问题",
+    "category": "department_guide",
+    "department_code": "general-surgery",
+    "content": "外科适合伤口、体表肿物、疝气、阑尾、胆囊和肛肠问题。严重外伤、大出血、开放性伤口或头部外伤应直接急诊。普通皮下肿块可以先预约外科门诊评估。"
+  },
+  {
+    "source_id": "dermatology-guide",
+    "title": "皮肤科常见问题",
+    "category": "department_guide",
+    "department_code": "dermatology",
+    "content": "皮肤科适合皮疹、瘙痒、湿疹、荨麻疹、痤疮、脱发和皮肤肿物。伴有呼吸困难、口唇肿胀或全身过敏反应时应急诊。客服不根据照片做确定性诊断，只建议就诊科室。"
+  },
+  {
+    "source_id": "ent-guide",
+    "title": "耳鼻喉科常见问题",
+    "category": "department_guide",
+    "department_code": "ent",
+    "content": "耳鼻喉科适合耳痛、耳鸣、听力下降、鼻塞、流鼻涕、咽喉痛、声音嘶哑和眩晕。突然听力下降、严重呼吸困难或大量鼻出血应尽快急诊。普通鼻炎、咽炎和中耳炎可以先预约门诊。"
+  },
+  {
+    "source_id": "ophthalmology-guide",
+    "title": "眼科常见问题",
+    "category": "department_guide",
+    "department_code": "ophthalmology",
+    "content": "眼科适合眼红、眼痛、流泪、视力下降、干眼、白内障和青光眼随访。突然视物不清、视野缺损或眼外伤应尽快急诊。客服不替代视力检查和眼底检查。"
+  },
+  {
+    "source_id": "dentistry-guide",
+    "title": "口腔科常见问题",
+    "category": "department_guide",
+    "department_code": "dentistry",
+    "content": "口腔科适合牙痛、牙龈出血、口腔溃疡、补牙、拔牙和智齿问题。面部明显肿胀、吞咽困难或外伤导致牙齿脱落应尽快就诊。普通牙痛可以预约口腔科门诊。"
+  },
+  {
+    "source_id": "faq",
+    "title": "常见咨询问答",
+    "category": "faq",
+    "department_code": null,
+    "content": "问：可以帮我诊断吗？答：不能做疾病诊断，只能根据症状建议就诊科室。问：可以开药吗？答：不能开处方或给剂量，请由医生评估。问：预约要身份证吗？答：演示预约不需要真实身份信息。问：可以指定医生吗？答：可以，但需要该医生属于建议科室并有可用号源。问：急诊电话是多少？答：急救电话 120，和安医院急诊 24 小时。"
+  },
+  {
+    "source_id": "demo-notice",
+    "title": "演示和隐私说明",
+    "category": "policy",
+    "department_code": null,
+    "content": "本系统是个人学习项目，医院、医生、排班、政策和预约均为虚构。不要输入真实身份证号、银行卡号、完整病历或其他敏感信息。匿名会话只在本地运行期间保存必要的演示记录。系统不构成医疗建议，出现急症请拨打 120。"
+  },
+  {
+    "source_id": "appointment-change",
+    "title": "模拟改约办理",
+    "category": "appointment",
+    "department_code": null,
+    "content": "本演示当前没有单独的改约工具。需要改约时，先查询并预占新的号源，向用户复核新时间并取得明确确认，然后帮助取消原来的 DEMO 预约。新预约没有确定前不要先取消旧预约。已经取消或已经失效的预约不能再次取消。"
+  },
+  {
+    "source_id": "late-noshow",
+    "title": "迟到和过号",
+    "category": "appointment",
+    "department_code": null,
+    "content": "这是模拟规则：建议比预约时间提前十五到二十分钟到院。迟到后能否继续就诊要以现场分诊安排为准，可能需要重新排队或改约。演示系统不记录真实爽约，也不产生真实费用；如果用户询问真实医院规则，应说明需要以实际医院规定为准或转人工确认。"
+  },
+  {
+    "source_id": "arrival-checkin",
+    "title": "到院和签到流程",
+    "category": "visit_guide",
+    "department_code": null,
+    "content": "模拟就诊流程是：按预约时间提前到达门诊楼，先到对应楼层分诊台签到，再等待叫号就诊。各科室位置可在医生或科室信息中查看。演示预约不使用真实身份证、就诊卡或手机号，也不产生真实排队号。"
+  },
+  {
+    "source_id": "companion-accessibility",
+    "title": "陪护和无障碍服务",
+    "category": "visit_guide",
+    "department_code": null,
+    "content": "模拟门诊允许一名家属陪同，儿童、行动不便老人或需要沟通协助的用户可说明情况。门诊楼一层设有轮椅租借和无障碍通道，需要协助可联系模拟总机 000-0000-1000。涉及真实陪护人数、担架、翻译或特殊通道时，需以实际医院安排为准。"
+  },
+  {
+    "source_id": "children-preparation",
+    "title": "儿童就诊准备",
+    "category": "preparation",
+    "department_code": "pediatrics",
+    "content": "儿童就诊建议带预防接种本、既往检查报告、正在使用的药物清单和过敏史。发热儿童可记录最高体温、发热持续时间和精神状态。出现抽搐、呼吸困难、叫不醒、口唇发紫或精神明显变差时，不要等待普通门诊，应立即前往儿科急诊或拨打 120。"
+  },
+  {
+    "source_id": "elderly-preparation",
+    "title": "老年人就诊准备",
+    "category": "preparation",
+    "department_code": null,
+    "content": "老年用户就诊建议由家属陪同，带上既往病历、检查报告、用药清单和过敏史，并提前整理主要不适和持续时间。如果老人突然出现说话不清、一侧肢体无力、意识改变、胸痛或呼吸困难，应按急症处理，立即拨打 120，不要先预约普通门诊。"
+  },
+  {
+    "source_id": "complaint-lostfound",
+    "title": "投诉建议和失物招领",
+    "category": "visit_guide",
+    "department_code": null,
+    "content": "模拟系统可以登记投诉、建议或失物信息并创建人工工单，但不能查询真实失物，也不能承诺处理时限。请只描述事情经过和需要协助的事项，不要提供真实身份证号、银行卡号或完整病历。紧急安全问题仍应优先拨打 120 或联系现场工作人员。"
+  },
+  {
+    "source_id": "holiday-hours",
+    "title": "周末和节假日门诊",
+    "category": "visit_guide",
+    "department_code": null,
+    "content": "和安医院模拟门诊每天 08:00 到 17:00 开放，急诊 24 小时开放。节假日是否停诊、临时调整或只开部分科室，应以实际医院公告为准。演示系统只展示数据库中实际存在且尚未开始的模拟号源，不会提供过去的时段。"
+  },
+  {
+    "source_id": "demo-limits",
+    "title": "演示服务范围",
+    "category": "policy",
+    "department_code": null,
+    "content": "当前演示支持科室建议、医生和号源查询、模拟预约、预约查询、取消、医院流程问答和模拟人工转接。不连接真实 HIS，不处理真实挂号、支付、医保结算、退款、发票、检查报告、住院排床、救护车调度或真人坐席。用户要求这些真实业务时，应明确说明能力边界，并视情况创建模拟人工工单。"
+  }
+]
+
