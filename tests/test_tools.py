@@ -14,7 +14,7 @@ def test_tool_schema_matches_qwen_function_shape() -> None:
     assert specs[0]["type"] == "function"
     assert specs[0]["function"]["name"] == "get_current_time"
     assert "timezone" in specs[0]["function"]["parameters"]["properties"]
-    assert tool_names(DEFAULT_TOOLS) == ["get_current_time"]
+    assert tool_names(DEFAULT_TOOLS) == ["get_current_time", "get_weather"]
 
 
 def test_execute_tool_returns_json() -> None:

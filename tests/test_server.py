@@ -27,3 +27,20 @@ def test_config_endpoint() -> None:
     assert response.status_code == 200
     assert response.json()["model"] == "qwen-audio-3.0-realtime-plus"
 
+
+def test_hospital_config_is_ready_when_dsns_exist() -> None:
+    settings = Settings(
+        _env_file=None,
+        **{
+            "DASHSCOPE_API_KEY": "",
+            "HOSPITAL_OPS_DSN": "postgresql://user:pass@127.0.0.1:15432/hospital_ops",
+            "HOSPITAL_KB_DSN": "postgresql://user:pass@127.0.0.1:15432/hospital_kb",
+        },
+    )
+    app = create_app(settings=settings, sessions=SessionStore(), tools=[])
+    client = TestClient(app)
+    payload = client.get("/api/config").json()
+    assert payload["hospital"]["ready"] is True
+    assert payload["default_mode"] == "hospital"
+    assert "prepare_booking" in payload["hospital"]["tools"]
+
