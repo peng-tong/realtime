@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Callable
 from typing import Any
 from uuid import uuid4
@@ -10,6 +11,12 @@ from langchain_core.tools import BaseTool
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from realtime_assistant.config import Settings
+from realtime_assistant.hospital.prompts import build_hospital_instructions
+from realtime_assistant.hospital.red_flags import (
+    detect_red_flag,
+    emergency_system_instruction,
+)
+from realtime_assistant.hospital.service import HospitalService
 from realtime_assistant.memory import SessionMemory, SessionStore
 from realtime_assistant.prompts import build_instructions
 from realtime_assistant.protocol import StartOptions, audio_format
@@ -20,7 +27,12 @@ from realtime_assistant.providers.base import (
 )
 from realtime_assistant.providers.dashscope import DashScopeRealtimeProvider
 from realtime_assistant.server.mapping import map_provider_event
-from realtime_assistant.tools import execute_tool, tool_names, tool_specs
+from realtime_assistant.tools import (
+    execute_tool,
+    redact_tool_result,
+    tool_names,
+    tool_specs,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -73,17 +85,24 @@ class SessionBridge:
         settings: Settings,
         sessions: SessionStore,
         tools: tuple[BaseTool, ...] | list[BaseTool],
+        hospital_service: HospitalService | None = None,
         provider_factory: ProviderFactory | None = None,
     ) -> None:
         self._ws = websocket
         self._settings = settings
         self._sessions = sessions
         self._tools = tuple(tools)
+        self._hospital_service = hospital_service
+        self._mode = "general"
+        self._conversation_id: str | None = None
+        self._active_tools: tuple[BaseTool, ...] = self._tools
+        self._last_red_flag_text: str | None = None
         self._provider_factory = provider_factory or self._default_provider
         self._last_state = ""
         self._assistant_speaking = False
         self._response_active = False
         self._audio_suppressed = False
+        self._tool_response_pending = False
 
     def _default_provider(self, config: ProviderSessionConfig) -> RealtimeProvider:
         api_key = self._settings.api_key
@@ -112,6 +131,28 @@ class SessionBridge:
             if options.type != "start":
                 raise ValueError("first message must be a start command")
 
+            self._mode = options.mode
+            session_id = f"s_{uuid4().hex[:12]}"
+            if self._mode == "hospital":
+                if self._hospital_service is None:
+                    raise ProviderError(
+                        "医院数据库未配置，请先完成 hospital-pgvector 和 seed",
+                        code="hospital_not_configured",
+                    )
+                self._conversation_id = session_id
+                try:
+                    self._hospital_service.create_conversation(session_id)
+                    self._active_tools = self._hospital_service.build_toolkit(
+                        session_id
+                    ).tools()
+                except Exception as exc:
+                    raise ProviderError(
+                        f"医院数据库初始化失败：{exc}",
+                        code="hospital_database_error",
+                    ) from exc
+            else:
+                self._active_tools = self._tools
+
             config = self._provider_config(options)
             if not self._settings.api_key:
                 raise ProviderError(
@@ -122,7 +163,6 @@ class SessionBridge:
             provider = self._provider_factory(config)
             await provider.connect()
 
-            session_id = f"s_{uuid4().hex[:12]}"
             memory = self._sessions.create(session_id)
             await sender.send_json(
                 {
@@ -133,7 +173,14 @@ class SessionBridge:
                     "voice": config.voice,
                     "assistant_name": self._settings.assistant_name,
                     "audio": audio_format(),
-                    "tools": tool_names(self._tools),
+                    "mode": self._mode,
+                    "conversation_id": self._conversation_id,
+                    "hospital_name": (
+                        self._settings.hospital_name
+                        if self._mode == "hospital"
+                        else None
+                    ),
+                    "tools": tool_names(self._active_tools),
                 }
             )
             await self._send_state(sender, "listening", "ready")
@@ -170,13 +217,28 @@ class SessionBridge:
             await sender.close()
             await asyncio.gather(sender_task, return_exceptions=True)
             if memory is not None:
+                if self._hospital_service is not None and self._conversation_id:
+                    try:
+                        await asyncio.to_thread(
+                            self._hospital_service.close_conversation,
+                            self._conversation_id,
+                        )
+                    except Exception:
+                        logger.exception("Failed to close hospital conversation")
                 logger.info("Session %s closed", memory.session_id)
 
     def _provider_config(self, options: StartOptions) -> ProviderSessionConfig:
-        instructions = options.instructions or build_instructions(self._settings.assistant_name)
+        if self._mode == "hospital":
+            instructions = options.instructions or build_hospital_instructions(
+                self._settings.hospital_name
+            )
+        else:
+            instructions = options.instructions or build_instructions(
+                self._settings.assistant_name
+            )
         tools = (
-            tool_specs(self._tools)
-            if self._settings.realtime_enable_tools and self._tools
+            tool_specs(self._active_tools)
+            if self._settings.realtime_enable_tools and self._active_tools
             else []
         )
         return ProviderSessionConfig(
@@ -262,6 +324,7 @@ class SessionBridge:
             self._assistant_speaking = False
             self._response_active = False
             self._audio_suppressed = True
+            self._tool_response_pending = False
             await sender.send_json({"type": "playback_clear"})
             await self._send_state(sender, "listening", "cancelled")
             return
@@ -303,6 +366,16 @@ class SessionBridge:
                 }
             )
             await sender.send_json({"type": "playback_clear"})
+            red_flag = detect_red_flag(text) if self._mode == "hospital" else None
+            if red_flag:
+                await self._handle_red_flag(
+                    provider,
+                    sender,
+                    text,
+                    red_flag,
+                    add_user_message=True,
+                )
+                return
             await provider.send_text(text)
             await self._send_state(sender, "thinking", "text_input")
             return
@@ -336,6 +409,17 @@ class SessionBridge:
                 transcript = event.data.get("transcript")
                 if isinstance(transcript, str):
                     memory.add_user(transcript)
+                    if self._mode == "hospital":
+                        red_flag = detect_red_flag(transcript)
+                        if red_flag:
+                            await self._handle_red_flag(
+                                provider,
+                                sender,
+                                transcript,
+                                red_flag,
+                            )
+                        else:
+                            self._last_red_flag_text = None
 
             if event_type in {"response.audio_transcript.done", "response.text.done"}:
                 transcript = event.data.get("transcript") or event.data.get("text")
@@ -357,6 +441,9 @@ class SessionBridge:
             if event_type == "response.done":
                 self._assistant_speaking = False
                 self._response_active = False
+                if self._tool_response_pending:
+                    self._tool_response_pending = False
+                    await provider.create_response()
 
             for outbound in map_provider_event(event):
                 if outbound.kind == "audio":
@@ -385,6 +472,7 @@ class SessionBridge:
         if not call_id or not name:
             return
 
+        started = time.perf_counter()
         await sender.send_json(
             {
                 "type": "tool",
@@ -395,17 +483,75 @@ class SessionBridge:
         )
         await self._send_state(sender, "thinking", f"tool:{name}")
 
-        result = await asyncio.to_thread(execute_tool, self._tools, name, arguments)
+        result = await asyncio.to_thread(execute_tool, self._active_tools, name, arguments)
         await provider.send_tool_output(call_id, result)
+        self._tool_response_pending = True
+        client_result = redact_tool_result(result)
+        client_arguments = redact_tool_result(arguments)
         await sender.send_json(
             {
                 "type": "tool",
                 "name": name,
                 "status": "done",
-                "arguments": arguments,
-                "result": result[:1000],
+                "arguments": client_arguments,
+                "result": client_result[:1000],
             }
         )
+        if self._hospital_service is not None and self._conversation_id:
+            try:
+                await asyncio.to_thread(
+                    self._hospital_service.repository.log_tool_call,
+                    conversation_id=self._conversation_id,
+                    tool_name=name,
+                    arguments=arguments,
+                    result=client_result,
+                    status="done",
+                    latency_ms=int((time.perf_counter() - started) * 1000),
+                )
+            except Exception:
+                logger.exception("Failed to log hospital tool call")
+
+    async def _handle_red_flag(
+        self,
+        provider: RealtimeProvider,
+        sender: ClientSender,
+        text: str,
+        rule: dict[str, Any],
+        *,
+        add_user_message: bool = False,
+    ) -> None:
+        if self._last_red_flag_text == text:
+            return
+        self._last_red_flag_text = text
+        if self._response_active or self._assistant_speaking:
+            await provider.cancel()
+        self._assistant_speaking = False
+        self._response_active = False
+        self._audio_suppressed = True
+        await sender.send_json({"type": "playback_clear"})
+        if add_user_message:
+            await provider.send_user_message(text)
+        await provider.send_system_message(emergency_system_instruction(rule))
+        await provider.create_response()
+        await sender.send_json(
+            {
+                "type": "safety_alert",
+                "level": "emergency",
+                "code": rule.get("code"),
+                "text": rule.get("message"),
+            }
+        )
+        await self._send_state(sender, "thinking", "red_flag")
+        if self._hospital_service is not None and self._conversation_id:
+            try:
+                await asyncio.to_thread(
+                    self._hospital_service.repository.record_red_flag,
+                    conversation_id=self._conversation_id,
+                    text=text,
+                    rule_code=str(rule.get("code") or "unknown"),
+                )
+            except Exception:
+                logger.exception("Failed to record red flag")
 
     async def _send_state(self, sender: ClientSender, state: str, detail: str = "") -> None:
         if state == self._last_state:

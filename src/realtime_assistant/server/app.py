@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
 import uvicorn
-from fastapi import FastAPI, WebSocket
+from fastapi import FastAPI, HTTPException, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 
 from realtime_assistant.config import Settings, get_settings
+from realtime_assistant.hospital.service import HospitalService
 from realtime_assistant.memory import SessionStore, session_store
 from realtime_assistant.protocol import StartOptions
 from realtime_assistant.server.bridge import ProviderFactory, SessionBridge
@@ -21,11 +23,15 @@ def create_app(
     settings: Settings | None = None,
     sessions: SessionStore | None = None,
     tools: tuple[Any, ...] | list[Any] | None = None,
+    hospital_service: HospitalService | None = None,
     provider_factory: ProviderFactory | None = None,
 ) -> FastAPI:
     resolved_settings = settings or get_settings()
     resolved_sessions = sessions or session_store
     resolved_tools = tuple(DEFAULT_TOOLS if tools is None else tools)
+    resolved_hospital = hospital_service
+    if resolved_hospital is None and resolved_settings.hospital_ready:
+        resolved_hospital = HospitalService(resolved_settings)
 
     app = FastAPI(
         title="Realtime Voice Assistant",
@@ -43,6 +49,7 @@ def create_app(
     app.state.settings = resolved_settings
     app.state.sessions = resolved_sessions
     app.state.tools = resolved_tools
+    app.state.hospital_service = resolved_hospital
     app.state.provider_factory = provider_factory
 
     @app.get("/")
@@ -61,6 +68,7 @@ def create_app(
         return {
             "status": "ok" if resolved_settings.is_configured else "degraded",
             "configured": resolved_settings.is_configured,
+            "hospital_configured": resolved_hospital is not None,
             "model": resolved_settings.realtime_model,
             "provider": "dashscope",
         }
@@ -68,7 +76,57 @@ def create_app(
     @app.get("/api/config")
     async def config() -> dict[str, Any]:
         names = tool_names(resolved_tools) if resolved_settings.realtime_enable_tools else []
-        return resolved_settings.public_config(tools=names)
+        hospital_names: list[str] = []
+        if resolved_hospital is not None:
+            hospital_names = tool_names(
+                list(resolved_hospital.build_toolkit("config-preview").tools())
+            )
+        return resolved_settings.public_config(
+            tools=names,
+            hospital_tools=hospital_names,
+        )
+
+    def require_hospital() -> HospitalService:
+        if resolved_hospital is None:
+            raise HTTPException(
+                status_code=503,
+                detail="医院数据库未配置，请设置 HOSPITAL_OPS_DSN 和 HOSPITAL_KB_DSN",
+            )
+        return resolved_hospital
+
+    @app.get("/api/hospital/config")
+    async def hospital_config() -> dict[str, Any]:
+        service = require_hospital()
+        return {
+            "name": resolved_settings.hospital_name,
+            "demo": True,
+            "notice": "虚构医院演示数据，不提供真实医疗服务。",
+            "tools": tool_names(list(service.build_toolkit("config-preview").tools())),
+        }
+
+    @app.get("/api/hospital/departments")
+    async def hospital_departments() -> dict[str, Any]:
+        service = require_hospital()
+        departments = await asyncio.to_thread(service.repository.list_departments)
+        return {"departments": departments}
+
+    @app.get("/api/hospital/doctors")
+    async def hospital_doctors(department_code: str) -> dict[str, Any]:
+        service = require_hospital()
+        doctors = await asyncio.to_thread(
+            service.repository.list_doctors,
+            department_code=department_code,
+        )
+        return {"doctors": doctors}
+
+    @app.get("/api/hospital/appointments/{appointment_no}")
+    async def hospital_appointment(appointment_no: str) -> dict[str, Any]:
+        service = require_hospital()
+        appointment = await asyncio.to_thread(
+            service.repository.get_appointment,
+            appointment_no,
+        )
+        return appointment or {"error": "预约不存在"}
 
     @app.get("/api/protocol")
     async def protocol() -> dict[str, Any]:
@@ -109,6 +167,7 @@ def create_app(
             settings=resolved_settings,
             sessions=resolved_sessions,
             tools=resolved_tools,
+            hospital_service=resolved_hospital,
             provider_factory=provider_factory,
         )
         await bridge.run()

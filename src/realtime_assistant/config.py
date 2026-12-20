@@ -55,6 +55,25 @@ class Settings(BaseSettings):
     )
     realtime_enable_tools: bool = Field(default=True, validation_alias="REALTIME_ENABLE_TOOLS")
 
+    hospital_ops_dsn: str | None = Field(default=None, validation_alias="HOSPITAL_OPS_DSN")
+    hospital_kb_dsn: str | None = Field(default=None, validation_alias="HOSPITAL_KB_DSN")
+    hospital_name: str = Field(default="和安医院（虚构）", validation_alias="HOSPITAL_NAME")
+    hospital_embedding_base_url: str = Field(
+        default="https://dashscope.aliyuncs.com/compatible-mode/v1",
+        validation_alias="HOSPITAL_EMBEDDING_BASE_URL",
+    )
+    hospital_embedding_model: str = Field(
+        default="text-embedding-v3",
+        validation_alias="HOSPITAL_EMBEDDING_MODEL",
+    )
+    hospital_embedding_dim: int = Field(
+        default=1024, ge=128, le=4096, validation_alias="HOSPITAL_EMBEDDING_DIM"
+    )
+    hospital_embedding_provider: Literal["auto", "dashscope", "hash"] = Field(
+        default="auto",
+        validation_alias="HOSPITAL_EMBEDDING_PROVIDER",
+    )
+
     assistant_name: str = Field(default="小千", validation_alias="ASSISTANT_NAME")
     server_host: str = Field(default="127.0.0.1", validation_alias="SERVER_HOST")
     server_port: int = Field(default=8000, ge=1, le=65535, validation_alias="SERVER_PORT")
@@ -66,6 +85,8 @@ class Settings(BaseSettings):
         "dashscope_api_key",
         "dashscope_workspace_id",
         "realtime_base_url",
+        "hospital_ops_dsn",
+        "hospital_kb_dsn",
         mode="before",
     )
     @classmethod
@@ -88,6 +109,10 @@ class Settings(BaseSettings):
     @property
     def is_configured(self) -> bool:
         return bool(self.api_key)
+
+    @property
+    def hospital_ready(self) -> bool:
+        return bool(self.hospital_ops_dsn and self.hospital_kb_dsn)
 
     @property
     def resolved_base_url(self) -> str:
@@ -113,8 +138,14 @@ class Settings(BaseSettings):
     def cors_origin_list(self) -> list[str]:
         return [item.strip() for item in self.cors_origins.split(",") if item.strip()]
 
-    def public_config(self, *, tools: list[str]) -> dict[str, object]:
+    def public_config(
+        self,
+        *,
+        tools: list[str],
+        hospital_tools: list[str] | None = None,
+    ) -> dict[str, object]:
         configured = self.is_configured
+        hospital_ready = self.hospital_ready
         return {
             "ready": configured,
             "message": (
@@ -142,6 +173,22 @@ class Settings(BaseSettings):
                 },
             },
             "websocket": "/ws/conversation",
+            "modes": [
+                {"id": "hospital", "label": "医院客服（演示）"},
+                {"id": "general", "label": "通用助手"},
+            ],
+            "default_mode": "hospital" if hospital_ready else "general",
+            "hospital": {
+                "ready": hospital_ready,
+                "name": self.hospital_name,
+                "demo": True,
+                "message": (
+                    "医院模拟数据已就绪"
+                    if hospital_ready
+                    else "医院数据库未配置，请设置 HOSPITAL_OPS_DSN 和 HOSPITAL_KB_DSN"
+                ),
+                "tools": hospital_tools or [],
+            },
             "capabilities": {
                 "barge_in": True,
                 "text_input": True,

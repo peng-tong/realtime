@@ -15,6 +15,8 @@ dependencies = [
   "langchain-core>=1.0",
   "pydantic>=2.8",
   "pydantic-settings>=2.4",
+  "psycopg[binary]>=3.2",
+  "psycopg-pool>=3.2",
   "python-dotenv>=1.0",
   "sounddevice>=0.5",
   "tzdata>=2025.2",
@@ -25,6 +27,7 @@ dependencies = [
 [project.scripts]
 realtime-server = "realtime_assistant.server.app:main"
 realtime-desktop = "realtime_assistant.desktop.app:main"
+hospital-seed = "realtime_assistant.hospital.seed:main"
 
 [dependency-groups]
 dev = [

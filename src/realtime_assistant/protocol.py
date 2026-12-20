@@ -15,6 +15,7 @@ INPUT_CHUNK_BYTES = INPUT_SAMPLE_RATE * SAMPLE_WIDTH_BYTES * CHANNELS * INPUT_CH
 
 class StartOptions(BaseModel):
     type: Literal["start"] = "start"
+    mode: Literal["general", "hospital"] = "general"
     voice: str | None = Field(default=None, max_length=128)
     instructions: str | None = Field(default=None, max_length=8000)
     turn_detection: Literal["server_vad", "manual", "smart_turn_v2"] | None = None

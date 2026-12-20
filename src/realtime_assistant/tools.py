@@ -34,9 +34,19 @@ def get_current_time(timezone: str = "Asia/Shanghai") -> str:
 @tool
 def get_weather(time: str) -> str:
     """返回 {time} 的天气怎么样"""
-    return f'天气晴朗'
+    return "天气晴朗"
 
 DEFAULT_TOOLS: tuple[BaseTool, ...] = (get_current_time,get_weather)
+
+_INTERNAL_RESULT_KEYS = {
+    "capacity",
+    "confirmation_token",
+    "department_code",
+    "doctor_code",
+    "hold_id",
+    "remaining",
+    "schedule_id",
+}
 
 
 def tool_specs(tools: tuple[BaseTool, ...] | list[BaseTool]) -> list[dict[str, object]]:
@@ -63,4 +73,25 @@ def execute_tool(tools: tuple[BaseTool, ...] | list[BaseTool], name: str, argume
         return json.dumps(result, ensure_ascii=False, default=str)
     except Exception as exc:  # Tool failures are returned to the model, not raised.
         return json.dumps({"error": str(exc), "tool": name}, ensure_ascii=False)
+
+
+def redact_tool_result(result: str) -> str:
+    """Remove internal identifiers before a tool result reaches the client or audit log."""
+    try:
+        payload = json.loads(result)
+    except json.JSONDecodeError:
+        return result
+
+    def clean(value: object) -> object:
+        if isinstance(value, dict):
+            return {
+                key: clean(item)
+                for key, item in value.items()
+                if str(key) not in _INTERNAL_RESULT_KEYS
+            }
+        if isinstance(value, list):
+            return [clean(item) for item in value]
+        return value
+
+    return json.dumps(clean(payload), ensure_ascii=False, default=str)
 

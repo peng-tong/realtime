@@ -31,8 +31,8 @@ ERROR = "#B91C1C"
 class DesktopApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
-        self.root.title("实时语音助手")
-        self.root.geometry("920x680")
+        self.root.title("医院智能客服（演示）")
+        self.root.geometry("980x680")
         self.root.minsize(760, 560)
         self.root.configure(bg=BG)
 
@@ -48,6 +48,8 @@ class DesktopApp:
         self.messages: list[dict[str, Any]] = []
         self.message_index: dict[str, dict[str, Any]] = {}
         self.current_key: dict[str, str | None] = {"user": None, "assistant": None}
+        self.current_mode = ""
+        self.mode_var = tk.StringVar()
 
         self._configure_style()
         self._build_ui()
@@ -64,6 +66,11 @@ class DesktopApp:
         style.configure("TLabel", background=BG, foreground=TEXT)
         style.configure("Title.TLabel", font=("Microsoft YaHei UI", 18, "bold"))
         style.configure("Subtitle.TLabel", foreground=MUTED, font=("Microsoft YaHei UI", 9))
+        style.configure(
+            "Demo.TLabel",
+            foreground=SYSTEM,
+            font=("Microsoft YaHei UI", 9, "bold"),
+        )
         style.configure("Role.TLabel", font=("Microsoft YaHei UI", 10, "bold"))
         style.configure("TButton", font=("Microsoft YaHei UI", 10), padding=(14, 7))
         style.configure("Primary.TButton", foreground="#FFFFFF", background=ACCENT)
@@ -81,13 +88,22 @@ class DesktopApp:
 
         title_box = ttk.Frame(header)
         title_box.grid(row=0, column=0, sticky="w")
-        ttk.Label(title_box, text="实时语音助手", style="Title.TLabel").pack(anchor="w")
+        self.title_label = ttk.Label(
+            title_box, text="实时语音助手", style="Title.TLabel"
+        )
+        self.title_label.pack(anchor="w")
         self.model_label = ttk.Label(
             title_box,
             text="正在读取服务端配置",
             style="Subtitle.TLabel",
         )
         self.model_label.pack(anchor="w", pady=(3, 0))
+        self.demo_label = ttk.Label(
+            title_box,
+            text="演示数据：医院、医生、排班和预约均为虚构，不提供真实医疗服务",
+            style="Demo.TLabel",
+        )
+        self.demo_label.pack(anchor="w", pady=(5, 0))
 
         status_box = ttk.Frame(header)
         status_box.grid(row=0, column=1, sticky="e")
@@ -151,7 +167,7 @@ class DesktopApp:
         self._render_transcript()
 
         controls = ttk.Frame(self.root, padding=(24, 0, 24, 14))
-        controls.columnconfigure(5, weight=1)
+        controls.columnconfigure(7, weight=1)
 
         self.connect_button = tk.Button(
             controls,
@@ -178,17 +194,32 @@ class DesktopApp:
             controls, text="打断", command=self._interrupt, state="disabled"
         )
         self.cancel_button.grid(row=0, column=2, padx=8)
+        self.handoff_button = ttk.Button(
+            controls, text="转人工", command=self._request_human, state="disabled"
+        )
+        self.handoff_button.grid(row=0, column=3, padx=8)
 
-        ttk.Label(controls, text="音色").grid(row=0, column=3, padx=(14, 6))
+        ttk.Label(controls, text="音色").grid(row=0, column=4, padx=(14, 6))
         self.voice_var = tk.StringVar()
         self.voice_combo = ttk.Combobox(
             controls,
             textvariable=self.voice_var,
             state="readonly",
-            width=17,
+            width=15,
             font=("Microsoft YaHei UI", 9),
         )
-        self.voice_combo.grid(row=0, column=4, padx=(0, 18))
+        self.voice_combo.grid(row=0, column=5, padx=(0, 18))
+
+        ttk.Label(controls, text="模式").grid(row=0, column=6, padx=(0, 6))
+        self.mode_combo = ttk.Combobox(
+            controls,
+            textvariable=self.mode_var,
+            state="readonly",
+            width=15,
+            values=["医院客服（演示）", "通用助手"],
+            font=("Microsoft YaHei UI", 9),
+        )
+        self.mode_combo.grid(row=0, column=7, padx=(0, 8))
 
         input_row = ttk.Frame(self.root, padding=(24, 0, 24, 20))
         input_row.columnconfigure(0, weight=1)
@@ -240,9 +271,27 @@ class DesktopApp:
         elif labels:
             self.voice_var.set(labels[0])
 
+        modes = self.config.get("modes") or []
+        mode_labels = [item["label"] for item in modes]
+        if mode_labels:
+            self.mode_combo.configure(values=mode_labels)
+            default_mode = self.config.get("default_mode", "hospital")
+            selected_mode = next((item for item in modes if item["id"] == default_mode), None)
+            self.mode_var.set(selected_mode["label"] if selected_mode else mode_labels[0])
+        else:
+            self.mode_var.set("医院客服（演示）")
+
         model = self.config.get("model", "")
         assistant_name = self.config.get("assistant_name", "助手")
-        self.model_label.configure(text=f"{assistant_name} · {model}")
+        hospital = self.config.get("hospital") or {}
+        if hospital.get("ready"):
+            self.title_label.configure(text="医院智能客服")
+            self.model_label.configure(
+                text=f"{hospital.get('name', '医院')} · 医院客服演示 · {model}"
+            )
+        else:
+            self.title_label.configure(text="实时语音助手")
+            self.model_label.configure(text=f"{assistant_name} · {model}")
         if not self.config.get("ready"):
             self._set_status("未配置 API Key", "warning")
             self._set_connect_button(enabled=False)
@@ -255,6 +304,13 @@ class DesktopApp:
             if item["label"] == label:
                 return str(item["id"])
         return self.config.get("voice")
+
+    def _selected_mode_id(self) -> str:
+        label = self.mode_var.get()
+        for item in self.config.get("modes", []):
+            if item["label"] == label:
+                return str(item["id"])
+        return "hospital" if "医院" in label else "general"
 
     def _toggle_call(self) -> None:
         if self.connected:
@@ -278,12 +334,17 @@ class DesktopApp:
         self.client = BackendClient(on_event=self.events.put)
         self.client.start(
             self._websocket_url(),
-            {"type": "start", "voice": self._selected_voice_id()},
+            {
+                "type": "start",
+                "mode": self._selected_mode_id(),
+                "voice": self._selected_voice_id(),
+            },
         )
         self.connected = True
         self._set_connect_button(enabled=True, text="结束通话")
         self._set_send_button(enabled=False)
         self.voice_combo.configure(state="disabled")
+        self.mode_combo.configure(state="disabled")
         self._set_status("连接中", "warning")
 
     def _stop_call(self) -> None:
@@ -300,8 +361,10 @@ class DesktopApp:
             text="开始通话",
         )
         self.voice_combo.configure(state="readonly")
+        self.mode_combo.configure(state="readonly")
         self.mute_button.configure(state="disabled", text="静音")
         self.cancel_button.configure(state="disabled")
+        self.handoff_button.configure(state="disabled")
         self.text_entry.configure(state="disabled")
         self._set_send_button(enabled=False)
         self._set_status("未连接", "idle")
@@ -338,6 +401,17 @@ class DesktopApp:
         if self.audio is not None:
             self.audio.clear_playback()
 
+    def _request_human(self) -> None:
+        if self.client is None or self.current_mode != "hospital":
+            return
+        self.client.send_json(
+            {
+                "type": "text",
+                "text": "我想转人工客服，请帮我创建转人工工单。",
+            }
+        )
+        self._set_status("正在转人工", "thinking")
+
     def _send_text(self) -> None:
         text = self.text_entry.get().strip()
         if not text or self.client is None:
@@ -366,9 +440,17 @@ class DesktopApp:
             self._set_connect_button(enabled=True, text="结束通话")
             self.mute_button.configure(state="normal")
             self.cancel_button.configure(state="disabled")
+            self.current_mode = str(event.get("mode") or "")
+            self.handoff_button.configure(
+                state="normal" if self.current_mode == "hospital" else "disabled"
+            )
             self.text_entry.configure(state="normal")
             self._set_send_button(enabled=True)
             self._set_status("正在听", "listening")
+            if event.get("mode") == "hospital":
+                self.root.title("医院智能客服（演示）")
+            else:
+                self.root.title("实时语音助手")
             if self.audio is not None:
                 try:
                     self.audio.start_capture()
@@ -395,6 +477,12 @@ class DesktopApp:
 
         if event_type == "transcript":
             self._apply_transcript(event)
+            return
+
+        if event_type == "safety_alert":
+            text = str(event.get("text") or "请立即拨打 120 或前往急诊。")
+            self._add_system_message(f"紧急提示：{text}")
+            self._set_status("紧急提示", "error")
             return
 
         if event_type in {"speech_started", "playback_clear"}:

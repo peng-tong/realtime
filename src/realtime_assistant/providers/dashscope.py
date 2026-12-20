@@ -207,6 +207,10 @@ class DashScopeRealtimeProvider(RealtimeProvider):
         )
 
     async def send_text(self, text: str) -> None:
+        await self.send_user_message(text)
+        await self.create_response()
+
+    async def send_user_message(self, text: str) -> None:
         await self._send_json(
             {
                 "type": "conversation.item.create",
@@ -217,7 +221,18 @@ class DashScopeRealtimeProvider(RealtimeProvider):
                 },
             }
         )
-        await self.create_response()
+
+    async def send_system_message(self, text: str) -> None:
+        await self._send_json(
+            {
+                "type": "conversation.item.create",
+                "item": {
+                    "type": "message",
+                    "role": "system",
+                    "content": [{"type": "input_text", "text": text}],
+                },
+            }
+        )
 
     async def send_tool_output(self, call_id: str, output: str) -> None:
         await self._send_json(
@@ -230,7 +245,6 @@ class DashScopeRealtimeProvider(RealtimeProvider):
                 },
             }
         )
-        await self.create_response()
 
     async def close(self) -> None:
         self._closed = True
