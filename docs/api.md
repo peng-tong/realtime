@@ -17,6 +17,7 @@
 ```json
 {
   "type": "start",
+  "mode": "hospital",
   "voice": "longanqian",
   "turn_detection": "server_vad",
   "silence_duration_ms": 600,
@@ -25,7 +26,9 @@
 }
 ```
 
-字段都可以省略。`instructions` 用于覆盖服务端默认提示词，最多 8000 字符。
+字段都可以省略。`mode` 支持 `hospital` 和 `general`，省略时为 `general`。桌面端会优先使用服务端返回的 `default_mode`。`instructions` 用于覆盖服务端默认提示词，最多 8000 字符。
+
+医院模式要求服务端已经配置 `HOSPITAL_OPS_DSN`、`HOSPITAL_KB_DSN` 并完成 seed，同时仍需要有效 `DASHSCOPE_API_KEY` 建立实时语音会话。
 
 `ready`：
 
@@ -37,6 +40,9 @@
   "model": "qwen-audio-3.0-realtime-plus",
   "voice": "longanqian",
   "assistant_name": "小千",
+  "mode": "hospital",
+  "conversation_id": "s_abc123",
+  "hospital_name": "和安医院（虚构）",
   "audio": {
     "input": {
       "encoding": "pcm_s16le",
@@ -50,9 +56,20 @@
       "channels": 1
     }
   },
-  "tools": ["get_current_time"]
+  "tools": [
+    "search_departments",
+    "search_knowledge",
+    "list_doctors",
+    "list_slots",
+    "prepare_booking",
+    "confirm_booking",
+    "escalate_to_human"
+  ]
 }
 ```
+
+- `mode=general` 时 `conversation_id` 和 `hospital_name` 为 `null`。
+- `tools` 是本次会话实际可调用的工具白名单。
 
 ## 客户端消息
 
@@ -76,6 +93,7 @@
 | `playback_clear` | 前端应清空播放缓冲。 |
 | `response_done` | 一轮模型回复结束。 |
 | `tool` | 工具调用状态。 |
+| `safety_alert` | 医院模式命中紧急红旗规则。 |
 | `error` | 非致命或致命错误。 |
 | `binary` | 24kHz、16bit、单声道 PCM 音频。 |
 
@@ -102,6 +120,32 @@
 {"type":"state","state":"speaking","detail":"assistant_audio"}
 ```
 
+`tool`：
+
+```json
+{
+  "type": "tool",
+  "name": "search_departments",
+  "status": "running",
+  "arguments": "{\"symptoms\":\"孩子发烧\",\"age_years\":4}"
+}
+```
+
+完成后 `status=done`，并带最多 1000 字符的 `result` 摘要。前端可以根据工具名展示“正在查询科室”“正在创建模拟预约”等状态，但不应直接解析全部业务字段。
+
+`safety_alert`：
+
+```json
+{
+  "type": "safety_alert",
+  "level": "emergency",
+  "code": "child_emergency",
+  "text": "孩子出现抽搐、呼吸困难、叫不醒或精神明显变差，请立即前往儿科急诊或拨打 120。"
+}
+```
+
+该事件由确定性规则产生，不依赖模型判断。前端应清空播放缓冲、显著展示提示，并停止普通挂号推荐。
+
 `error`：
 
 ```json
@@ -113,6 +157,57 @@
 }
 ```
 
+## 医院模式
+
+### 工具
+
+服务和医生查询：
+
+- `search_departments`：按症状、年龄、性别推荐候选科室。
+- `search_knowledge`：检索虚构医院知识库。
+- `list_doctors`、`list_slots`：查询有号源的医生和时段。
+- `get_doctor_profile`：查询医生专长和地点。
+- `get_preparation`、`get_visit_guide`：查询就诊准备和院内指南。
+
+模拟预约：
+
+- `prepare_booking`：事务内锁定并预占号源，返回可口述的摘要和 10 分钟有效期；内部预占令牌留在服务端。
+- `confirm_booking`：仅在用户明确确认后完成最近一次预占，生成 `DEMO-*` 预约号。
+- `release_booking_hold`：用户放弃或重新选号时，释放当前待确认预占。
+- `get_appointment`：按 `DEMO-*` 预约号查询模拟预约。
+- `prepare_cancellation`、`confirm_cancellation`：两阶段取消；先复述预约，用户明确确认后才释放号源。
+
+安全与兜底：
+
+- `escalate_to_human`：写入模拟人工转接工单，不连接真实坐席。
+- `record_red_flag`：记录紧急风险和工单；聊天文本中的红旗规则还会由后端独立检测。
+- `get_current_time`：查询当前时间，帮助模型计算“今天、明天”等日期。
+
+### 预约约束
+
+1. `prepare_booking` 只预占，不完成预约。
+2. 模型必须把科室、医生、日期、时间、号源类型和费用读回给用户。
+3. 用户明确确认后才允许调用 `confirm_booking`。
+4. 预占 10 分钟未确认会自动失效；确认时会先释放过期号源。
+5. 预约号使用 `DEMO-` 前缀，不连接真实医院系统。
+
+## REST 接口
+
+以下接口主要用于未来 Web 前端和调试：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/health` | 服务配置和医院服务状态。 |
+| `GET` | `/api/config` | 模型、音色、模式、医院数据库就绪状态和工具名。 |
+| `GET` | `/api/protocol` | WebSocket 消息说明。 |
+| `GET` | `/api/hospital/config` | 虚构医院名称、免责声明和工具列表。 |
+| `GET` | `/api/hospital/departments` | 科室列表。 |
+| `GET` | `/api/hospital/doctors?department_code=pediatrics` | 某科室未来两周有号源的医生。 |
+| `GET` | `/api/hospital/appointments/{appointment_no}` | 查询一条 `DEMO-*` 模拟预约。 |
+| `GET` | `/api/sessions/{session_id}/messages` | 当前进程内会话文字历史。 |
+
+医院接口在数据库未配置时返回 `503`。这些查询接口只用于前端展示和本地调试；预约创建仍应走受控 LangChain 工具，不应增加一个允许前端任意创建预约的公开接口。
+
 ## 前端迁移要点
 
 - 浏览器用 `AudioWorklet` 或 `ScriptProcessor` 采集麦克风，重采样到 16kHz 后发送二进制 `ArrayBuffer`。
@@ -120,4 +215,6 @@
 - 收到 `speech_started` / `playback_clear` 时立即停止当前播放源。
 - API Key 永远不要放到前端；前端只连接本项目后端。
 - 跨域部署时在 `.env` 的 `CORS_ORIGINS` 中加入前端域名。
+- 医院模式需要显著展示“虚构数据、仅作演示”的免责声明。
+- 收到 `safety_alert` 时应覆盖低优先级提示，并提供拨打 `120` 的醒目入口。
 
