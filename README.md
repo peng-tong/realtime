@@ -96,20 +96,26 @@ REALTIME_BASE_URL=wss://你的WorkspaceId.cn-beijing.maas.aliyuncs.com/api-ws/v1
 - 查询医生、排班和剩余号源。
 - 先预占号源并读回摘要，用户明确确认后才生成 `DEMO-*` 模拟预约号。
 - 查询和取消模拟预约；取消后释放号源。
+- 支持两阶段改约：原预约先保留，新号源确认后在一个事务里完成替换；新号失败不会影响原预约。
 - 独立的红旗症状规则，命中后直接提示拨打 120 或前往急诊，并创建高优先级转接工单。
 - 低置信度、投诉或用户要求人工时，创建模拟人工转接工单。
 - 每次医院工具调用和预约状态变化写入 `hospital_ops`。
+- 静态资料、知识检索和短时排班结果使用进程内缓存；预约写入后会立即失效相关排班缓存。
 
-医院模式默认加载 16 个 LangChain 工具：
+医院模式默认加载 20 个 LangChain 工具：
 
 ```text
-search_departments   search_knowledge      list_doctors
-list_slots           get_doctor_profile    get_preparation
-get_visit_guide      prepare_booking       confirm_booking
-release_booking_hold get_appointment       prepare_cancellation
-confirm_cancellation escalate_to_human      record_red_flag
-get_current_time
+search_departments    search_knowledge        list_doctors
+list_slots            get_doctor_profile      get_preparation
+get_visit_guide       prepare_booking         confirm_booking
+release_booking_hold  list_active_appointments prepare_reschedule
+confirm_reschedule    release_reschedule_hold get_appointment
+prepare_cancellation  confirm_cancellation    escalate_to_human
+record_red_flag       get_current_time
 ```
+
+排班和知识库查询使用短时缓存：排班 5 秒、知识检索 120 秒、科室和医生资料 300 秒。
+创建、取消或改约预约后会主动清空排班缓存；当前方案不依赖修改 SSH 隧道。
 
 ### 数据库和隧道
 

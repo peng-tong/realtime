@@ -77,8 +77,15 @@ CREATE TABLE IF NOT EXISTS ops.appointments (
     created_at timestamptz NOT NULL DEFAULT now(),
     confirmed_at timestamptz,
     cancelled_at timestamptz,
-    cancel_reason text
+    cancel_reason text,
+    supersedes_appointment_id uuid REFERENCES ops.appointments(id),
+    rescheduled_to_appointment_id uuid REFERENCES ops.appointments(id)
 );
+
+ALTER TABLE ops.appointments
+    ADD COLUMN IF NOT EXISTS supersedes_appointment_id uuid REFERENCES ops.appointments(id);
+ALTER TABLE ops.appointments
+    ADD COLUMN IF NOT EXISTS rescheduled_to_appointment_id uuid REFERENCES ops.appointments(id);
 
 CREATE TABLE IF NOT EXISTS ops.appointment_events (
     id bigserial PRIMARY KEY,
@@ -113,8 +120,18 @@ CREATE INDEX IF NOT EXISTS idx_departments_name_trgm
     ON ops.departments USING gin (name gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS idx_schedules_lookup
     ON ops.clinic_schedules (department_id, clinic_date, start_time);
+CREATE INDEX IF NOT EXISTS idx_schedules_available_lookup
+    ON ops.clinic_schedules (department_id, clinic_date, start_time)
+    WHERE active AND remaining > 0;
+CREATE INDEX IF NOT EXISTS idx_schedules_doctor_available
+    ON ops.clinic_schedules (doctor_id, clinic_date, start_time)
+    WHERE active AND remaining > 0;
 CREATE INDEX IF NOT EXISTS idx_appointments_conversation
     ON ops.appointments (conversation_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_appointments_conversation_status
+    ON ops.appointments (conversation_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_appointments_supersedes
+    ON ops.appointments (supersedes_appointment_id);
 CREATE INDEX IF NOT EXISTS idx_handoffs_status
     ON ops.handoffs (status, created_at DESC);
 

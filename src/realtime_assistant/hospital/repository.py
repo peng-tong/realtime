@@ -3,7 +3,9 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
+from time import monotonic
 from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -11,6 +13,7 @@ from zoneinfo import ZoneInfo
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
+from realtime_assistant.hospital.cache import TTLCache
 from realtime_assistant.hospital.embeddings import vector_literal
 
 _CLINIC_TIMEZONE = ZoneInfo("Asia/Shanghai")
@@ -23,7 +26,7 @@ class HospitalRepository:
             min_size=1,
             max_size=4,
             check=ConnectionPool.check_connection,
-            kwargs={"row_factory": dict_row},
+            kwargs={"row_factory": dict_row, "autocommit": True},
             open=False,
         )
         self._kb_pool = ConnectionPool(
@@ -31,10 +34,14 @@ class HospitalRepository:
             min_size=1,
             max_size=4,
             check=ConnectionPool.check_connection,
-            kwargs={"row_factory": dict_row},
+            kwargs={"row_factory": dict_row, "autocommit": True},
             open=False,
         )
         self._embedder = embedder
+        self._static_cache = TTLCache(maxsize=256, ttl=300.0)
+        self._availability_cache = TTLCache(maxsize=128, ttl=5.0)
+        self._knowledge_cache = TTLCache(maxsize=128, ttl=120.0)
+        self._last_expiry_check = 0.0
 
     def _ops(self):
         if self._ops_pool.closed:
@@ -45,6 +52,16 @@ class HospitalRepository:
         if self._kb_pool.closed:
             self._kb_pool.open()
         return self._kb_pool.connection()
+
+    @contextmanager
+    def _invalidate_availability_on_exit(self):
+        try:
+            yield
+        finally:
+            self._invalidate_availability()
+
+    def _invalidate_availability(self) -> None:
+        self._availability_cache.clear()
 
     def close(self) -> None:
         self._ops_pool.close()
@@ -61,9 +78,15 @@ class HospitalRepository:
         return {"ops": ops_ok, "kb": kb_ok}
 
     def get_hospital(self) -> dict[str, Any]:
+        key = ("hospital",)
+        cached = self._static_cache.get(key)
+        if cached is not None:
+            return cached
         with self._ops() as conn:
             row = conn.execute("select * from ops.hospital where id = 1").fetchone()
-        return dict(row) if row else {}
+        result = dict(row) if row else {}
+        self._static_cache.set(key, result)
+        return result
 
     def create_conversation(self, conversation_id: str) -> None:
         with self._ops() as conn:
@@ -88,8 +111,13 @@ class HospitalRepository:
                 "update ops.conversations set ended_at = now() where id = %s",
                 (conversation_id,),
             )
+        self._invalidate_availability()
 
     def list_departments(self) -> list[dict[str, Any]]:
+        key = ("departments",)
+        cached = self._static_cache.get(key)
+        if cached is not None:
+            return cached
         with self._ops() as conn:
             rows = conn.execute(
                 """
@@ -100,7 +128,9 @@ class HospitalRepository:
                 order by id
                 """
             ).fetchall()
-        return [dict(row) for row in rows]
+        result = [dict(row) for row in rows]
+        self._static_cache.set(key, result)
+        return result
 
     def search_departments(
         self,
@@ -173,10 +203,20 @@ class HospitalRepository:
         date_to: str | None = None,
         registration_type: str | None = None,
     ) -> list[dict[str, Any]]:
-        self._expire_stale_holds()
         now = datetime.now(_CLINIC_TIMEZONE)
         start = date.fromisoformat(date_from) if date_from else now.date()
         end = date.fromisoformat(date_to) if date_to else start + timedelta(days=13)
+        cache_key = (
+            "doctors",
+            department_code,
+            start.isoformat(),
+            end.isoformat(),
+            registration_type or "",
+        )
+        cached = self._availability_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        self._maybe_expire_stale_holds()
         params: list[Any] = [
             department_code,
             start,
@@ -232,9 +272,14 @@ class HospitalRepository:
         doctors = list(grouped.values())[:5]
         for doctor in doctors:
             doctor["slots"] = doctor["slots"][:8]
+        self._availability_cache.set(cache_key, doctors)
         return doctors
 
     def get_doctor(self, doctor_code: str) -> dict[str, Any] | None:
+        key = ("doctor", doctor_code)
+        cached = self._static_cache.get(key)
+        if cached is not None:
+            return cached
         with self._ops() as conn:
             row = conn.execute(
                 """
@@ -247,7 +292,10 @@ class HospitalRepository:
                 """,
                 (doctor_code,),
             ).fetchone()
-        return dict(row) if row else None
+        result = dict(row) if row else None
+        if result is not None:
+            self._static_cache.set(key, result)
+        return result
 
     def list_slots(
         self,
@@ -257,10 +305,20 @@ class HospitalRepository:
         date_from: str | None = None,
         date_to: str | None = None,
     ) -> list[dict[str, Any]]:
-        self._expire_stale_holds()
         now = datetime.now(_CLINIC_TIMEZONE)
         start = date.fromisoformat(date_from) if date_from else now.date()
         end = date.fromisoformat(date_to) if date_to else start + timedelta(days=13)
+        cache_key = (
+            "slots",
+            department_code or "",
+            doctor_code or "",
+            start.isoformat(),
+            end.isoformat(),
+        )
+        cached = self._availability_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        self._maybe_expire_stale_holds()
         conditions = [
             "s.active",
             "s.remaining > 0",
@@ -296,7 +354,9 @@ class HospitalRepository:
                 """,
                 tuple(params),
             ).fetchall()
-        return [_slot_payload(row, include_doctor=True) for row in rows]
+        result = [_slot_payload(row, include_doctor=True) for row in rows]
+        self._availability_cache.set(cache_key, result)
+        return result
 
     def prepare_booking(
         self,
@@ -309,7 +369,11 @@ class HospitalRepository:
         key = idempotency_key or f"{conversation_id}:{schedule_id}"
         token = secrets.token_urlsafe(18)
         token_hash = _hash_token(token)
-        with self._ops() as conn, conn.transaction():
+        with (
+            self._invalidate_availability_on_exit(),
+            self._ops() as conn,
+            conn.transaction(),
+        ):
             self._ensure_conversation(conn, conversation_id)
             existing = conn.execute(
                 """
@@ -427,7 +491,13 @@ class HospitalRepository:
         return self._booking_payload(row, token)
 
     def confirm_booking(self, *, hold_id: str, confirmation_token: str) -> dict[str, Any]:
-        with self._ops() as conn, conn.transaction():
+        failure: str | None = None
+        result: dict[str, Any] | None = None
+        with (
+            self._invalidate_availability_on_exit(),
+            self._ops() as conn,
+            conn.transaction(),
+        ):
             row = conn.execute(
                 """
                 select a.*, s.id as schedule_id, s.clinic_date, s.start_time, s.end_time,
@@ -444,60 +514,60 @@ class HospitalRepository:
                 (hold_id,),
             ).fetchone()
             if not row:
-                raise ValueError("预约预占不存在")
-            if row["status"] != "held":
-                raise ValueError(f"当前预约状态不能确认：{row['status']}")
-            if row["expires_at"] <= datetime.now(UTC):
-                conn.execute(
-                    """
-                    update ops.clinic_schedules
-                    set remaining = least(capacity, remaining + 1)
-                    where id = %s
-                    """,
-                    (row["schedule_id"],),
+                failure = "预约预占不存在"
+            elif row["status"] != "held":
+                failure = f"当前预约状态不能确认：{row['status']}"
+            elif row["expires_at"] <= datetime.now(UTC):
+                self._release_appointment_in_transaction(
+                    conn,
+                    appointment_id=row["id"],
+                    schedule_id=row["schedule_id"],
+                    status="expired",
+                    reason="hold_expired",
                 )
-                conn.execute(
-                    "update ops.appointments set status = 'expired' where id = %s",
-                    (hold_id,),
-                )
-                raise ValueError("预约预占已过期，请重新选择号源")
-            if not secrets.compare_digest(
+                failure = "预约预占已过期，请重新选择号源"
+            elif not secrets.compare_digest(
                 row["confirmation_token_hash"],
                 _hash_token(confirmation_token),
             ):
-                raise ValueError("确认令牌不正确")
-            conn.execute(
-                """
-                update ops.appointments
-                set status = 'booked', confirmed_at = now()
-                where id = %s
-                """,
-                (hold_id,),
-            )
-            conn.execute(
-                """
-                insert into ops.appointment_events (appointment_id, event_type)
-                values (%s, 'booked')
-                """,
-                (hold_id,),
-            )
-            row = conn.execute(
-                """
-                select a.*, s.clinic_date, s.start_time, s.end_time, s.registration_type,
-                       s.fee, d.code as doctor_code, d.name as doctor_name, d.title,
-                       dep.code as department_code, dep.name as department_name, dep.location
-                from ops.appointments a
-                join ops.clinic_schedules s on s.id = a.schedule_id
-                join ops.doctors d on d.id = s.doctor_id
-                join ops.departments dep on dep.id = s.department_id
-                where a.id = %s
-                """,
-                (hold_id,),
-            ).fetchone()
-        return self._booking_payload(row, None)
+                failure = "确认令牌不正确"
+            else:
+                conn.execute(
+                    """
+                    update ops.appointments
+                    set status = 'booked', confirmed_at = now()
+                    where id = %s
+                    """,
+                    (hold_id,),
+                )
+                conn.execute(
+                    """
+                    insert into ops.appointment_events (appointment_id, event_type)
+                    values (%s, 'booked')
+                    """,
+                    (hold_id,),
+                )
+                row = conn.execute(
+                    """
+                    select a.*, s.clinic_date, s.start_time, s.end_time, s.registration_type,
+                           s.fee, d.code as doctor_code, d.name as doctor_name, d.title,
+                           dep.code as department_code, dep.name as department_name,
+                           dep.location
+                    from ops.appointments a
+                    join ops.clinic_schedules s on s.id = a.schedule_id
+                    join ops.doctors d on d.id = s.doctor_id
+                    join ops.departments dep on dep.id = s.department_id
+                    where a.id = %s
+                    """,
+                    (hold_id,),
+                ).fetchone()
+                result = self._booking_payload(row, None)
+        if failure:
+            raise ValueError(failure)
+        return result or {}
 
     def get_appointment(self, appointment_no: str) -> dict[str, Any] | None:
-        self._expire_stale_holds()
+        self._maybe_expire_stale_holds()
         with self._ops() as conn:
             row = conn.execute(
                 """
@@ -514,8 +584,397 @@ class HospitalRepository:
             ).fetchone()
         return self._booking_payload(row, None) if row else None
 
+    def list_active_appointments(self, conversation_id: str) -> list[dict[str, Any]]:
+        self._maybe_expire_stale_holds()
+        now = datetime.now(_CLINIC_TIMEZONE)
+        with self._ops() as conn:
+            rows = conn.execute(
+                """
+                select a.*, s.clinic_date, s.start_time, s.end_time, s.registration_type,
+                       s.fee, d.code as doctor_code, d.name as doctor_name, d.title,
+                       dep.code as department_code, dep.name as department_name, dep.location
+                from ops.appointments a
+                join ops.clinic_schedules s on s.id = a.schedule_id
+                join ops.doctors d on d.id = s.doctor_id
+                join ops.departments dep on dep.id = s.department_id
+                where a.conversation_id = %s
+                  and a.status = 'booked'
+                  and (
+                      s.clinic_date > %s
+                      or (s.clinic_date = %s and s.start_time > %s)
+                  )
+                order by s.clinic_date, s.start_time
+                """,
+                (
+                    conversation_id,
+                    now.date(),
+                    now.date(),
+                    now.time().replace(tzinfo=None),
+                ),
+            ).fetchall()
+        return [self._booking_payload(row, None) for row in rows]
+
+    def prepare_reschedule(
+        self,
+        *,
+        appointment_no: str,
+        schedule_id: int,
+        conversation_id: str,
+    ) -> dict[str, Any]:
+        self._expire_stale_holds()
+        key = f"reschedule:{conversation_id}:{appointment_no}:{schedule_id}"
+        token = secrets.token_urlsafe(18)
+        token_hash = _hash_token(token)
+        with (
+            self._invalidate_availability_on_exit(),
+            self._ops() as conn,
+            conn.transaction(),
+        ):
+            self._ensure_conversation(conn, conversation_id)
+            existing = conn.execute(
+                """
+                select *
+                from ops.appointments
+                where idempotency_key = %s and status in ('held', 'booked')
+                for update
+                """,
+                (key,),
+            ).fetchone()
+            if existing:
+                if existing["status"] == "held":
+                    conn.execute(
+                        """
+                        update ops.appointments
+                        set confirmation_token_hash = %s,
+                            expires_at = now() + interval '10 minutes'
+                        where id = %s
+                        """,
+                        (token_hash, existing["id"]),
+                    )
+                payload = self._reschedule_result(conn, existing["id"])
+                if existing["status"] == "held":
+                    payload["confirmation_token"] = token
+                    payload["next_step"] = (
+                        "请把新号摘要和原预约一起复核给用户，明确说明确认后会取消原预约，"
+                        "等待用户明确确认后再调用 confirm_reschedule"
+                    )
+                return payload
+
+            old = conn.execute(
+                """
+                select a.*, s.id as schedule_id, s.clinic_date, s.start_time, s.end_time,
+                       s.registration_type, s.fee, d.code as doctor_code,
+                       d.name as doctor_name, d.title, dep.code as department_code,
+                       dep.name as department_name, dep.location
+                from ops.appointments a
+                join ops.clinic_schedules s on s.id = a.schedule_id
+                join ops.doctors d on d.id = s.doctor_id
+                join ops.departments dep on dep.id = s.department_id
+                where a.appointment_no = %s and a.conversation_id = %s
+                for update of a
+                """,
+                (appointment_no, conversation_id),
+            ).fetchone()
+            if not old:
+                raise ValueError("预约不存在或不属于当前会话")
+            if old["status"] != "booked":
+                raise ValueError("当前预约状态不能改约")
+            now = datetime.now(_CLINIC_TIMEZONE)
+            old_start = datetime.combine(old["clinic_date"], old["start_time"], _CLINIC_TIMEZONE)
+            if old_start <= now:
+                raise ValueError("已经开始的预约不能改约")
+            if int(old["schedule_id"]) == schedule_id:
+                raise ValueError("新旧号源相同，不需要改约")
+
+            self._release_holds_in_transaction(
+                conn,
+                conversation_id=conversation_id,
+                status="expired",
+                reason="superseded_by_new_reschedule",
+            )
+            schedule = conn.execute(
+                """
+                select s.*, d.code as doctor_code, d.name as doctor_name, d.title,
+                       dep.code as department_code, dep.name as department_name,
+                       dep.location
+                from ops.clinic_schedules s
+                join ops.doctors d on d.id = s.doctor_id
+                join ops.departments dep on dep.id = s.department_id
+                where s.id = %s and s.active
+                for update of s
+                """,
+                (schedule_id,),
+            ).fetchone()
+            if not schedule:
+                raise ValueError("新号源不存在")
+            if schedule["remaining"] <= 0:
+                raise ValueError("新号源已满")
+
+            conn.execute(
+                """
+                update ops.clinic_schedules
+                set remaining = remaining - 1
+                where id = %s and remaining > 0
+                """,
+                (schedule_id,),
+            )
+            appointment_id = uuid4()
+            appointment_no_new = f"DEMO-{uuid4().hex[:8].upper()}"
+            patient_ref = f"demo-{uuid4().hex[:8]}"
+            expires_at = datetime.now(UTC) + timedelta(minutes=10)
+            conn.execute(
+                """
+                insert into ops.appointments (
+                    id, appointment_no, conversation_id, schedule_id, patient_ref,
+                    status, idempotency_key, confirmation_token_hash, expires_at,
+                    supersedes_appointment_id
+                ) values (%s, %s, %s, %s, %s, 'held', %s, %s, %s, %s)
+                """,
+                (
+                    appointment_id,
+                    appointment_no_new,
+                    conversation_id,
+                    schedule_id,
+                    patient_ref,
+                    key,
+                    token_hash,
+                    expires_at,
+                    old["id"],
+                ),
+            )
+            conn.execute(
+                """
+                insert into ops.appointment_events (appointment_id, event_type, detail)
+                values (%s, 'held', %s)
+                """,
+                (
+                    appointment_id,
+                    json.dumps(
+                        {
+                            "schedule_id": schedule_id,
+                            "reason": "reschedule",
+                            "replaces_appointment_no": appointment_no,
+                        }
+                    ),
+                ),
+            )
+            payload = self._reschedule_result(conn, appointment_id)
+            payload["confirmation_token"] = token
+            payload["next_step"] = (
+                "请把新号摘要和原预约一起复核给用户，明确说明确认后会取消原预约，"
+                "等待用户明确确认后再调用 confirm_reschedule"
+            )
+            return payload
+
+    def confirm_reschedule(
+        self,
+        *,
+        hold_id: str,
+        confirmation_token: str,
+    ) -> dict[str, Any]:
+        failure: str | None = None
+        result: dict[str, Any] | None = None
+        with (
+            self._invalidate_availability_on_exit(),
+            self._ops() as conn,
+            conn.transaction(),
+        ):
+            new_row = conn.execute(
+                """
+                select a.*, s.id as schedule_id, s.clinic_date, s.start_time, s.end_time,
+                       s.registration_type, s.fee, d.code as doctor_code,
+                       d.name as doctor_name, d.title, dep.code as department_code,
+                       dep.name as department_name, dep.location
+                from ops.appointments a
+                join ops.clinic_schedules s on s.id = a.schedule_id
+                join ops.doctors d on d.id = s.doctor_id
+                join ops.departments dep on dep.id = s.department_id
+                where a.id = %s
+                for update of a
+                """,
+                (hold_id,),
+            ).fetchone()
+            if not new_row:
+                failure = "改约预占不存在"
+            elif new_row["status"] != "held":
+                failure = f"当前改约状态不能确认：{new_row['status']}"
+            elif new_row["expires_at"] <= datetime.now(UTC):
+                self._release_appointment_in_transaction(
+                    conn,
+                    appointment_id=new_row["id"],
+                    schedule_id=new_row["schedule_id"],
+                    status="expired",
+                    reason="reschedule_hold_expired",
+                )
+                failure = "改约预占已过期，原预约保持不变，请重新选择号源"
+            elif not secrets.compare_digest(
+                new_row["confirmation_token_hash"],
+                _hash_token(confirmation_token),
+            ):
+                failure = "确认令牌不正确"
+            elif not new_row.get("supersedes_appointment_id"):
+                failure = "改约预占缺少原预约信息"
+            else:
+                old = conn.execute(
+                    """
+                    select *
+                    from ops.appointments
+                    where id = %s
+                    for update
+                    """,
+                    (new_row["supersedes_appointment_id"],),
+                ).fetchone()
+                if not old:
+                    self._release_appointment_in_transaction(
+                        conn,
+                        appointment_id=new_row["id"],
+                        schedule_id=new_row["schedule_id"],
+                        status="expired",
+                        reason="reschedule_original_missing",
+                    )
+                    failure = "原预约不存在，已释放新号源"
+                elif old["status"] != "booked":
+                    self._release_appointment_in_transaction(
+                        conn,
+                        appointment_id=new_row["id"],
+                        schedule_id=new_row["schedule_id"],
+                        status="expired",
+                        reason="reschedule_original_changed",
+                    )
+                    failure = "原预约状态已经变化，改约没有执行，请重新查询"
+                else:
+                    conn.execute(
+                        """
+                        update ops.appointments
+                        set status = 'booked', confirmed_at = now()
+                        where id = %s
+                        """,
+                        (new_row["id"],),
+                    )
+                    conn.execute(
+                        """
+                        insert into ops.appointment_events (appointment_id, event_type)
+                        values (%s, 'booked')
+                        """,
+                        (new_row["id"],),
+                    )
+                    conn.execute(
+                        """
+                        update ops.clinic_schedules
+                        set remaining = least(capacity, remaining + 1)
+                        where id = %s
+                        """,
+                        (old["schedule_id"],),
+                    )
+                    conn.execute(
+                        """
+                        update ops.appointments
+                        set status = 'cancelled',
+                            cancelled_at = now(),
+                            cancel_reason = 'rescheduled',
+                            rescheduled_to_appointment_id = %s
+                        where id = %s
+                        """,
+                        (new_row["id"], old["id"]),
+                    )
+                    conn.execute(
+                        """
+                        insert into ops.appointment_events (appointment_id, event_type, detail)
+                        values (%s, 'rescheduled', %s)
+                        """,
+                        (
+                            old["id"],
+                            json.dumps(
+                                {"replacement_appointment_no": new_row["appointment_no"]}
+                            ),
+                        ),
+                    )
+                    result = self._reschedule_result(conn, new_row["id"])
+
+        if failure:
+            raise ValueError(failure)
+        return result or {}
+
+    def _reschedule_result(self, conn: Any, replacement_id: Any) -> dict[str, Any]:
+        row = conn.execute(
+            """
+            select a.*, s.clinic_date, s.start_time, s.end_time, s.registration_type,
+                   s.fee, d.code as doctor_code, d.name as doctor_name, d.title,
+                   dep.code as department_code, dep.name as department_name, dep.location,
+                   old.appointment_no as replaces_appointment_no,
+                   olds.clinic_date as replaces_clinic_date,
+                   olds.start_time as replaces_start_time,
+                   olds.end_time as replaces_end_time,
+                   olds.registration_type as replaces_registration_type,
+                   olds.fee as replaces_fee,
+                   old.status as replaces_status,
+                   olddo.name as replaces_doctor,
+                   olddep.name as replaces_department,
+                   olddep.location as replaces_location
+            from ops.appointments a
+            join ops.clinic_schedules s on s.id = a.schedule_id
+            join ops.doctors d on d.id = s.doctor_id
+            join ops.departments dep on dep.id = s.department_id
+            join ops.appointments old on old.id = a.supersedes_appointment_id
+            join ops.clinic_schedules olds on olds.id = old.schedule_id
+            join ops.doctors olddo on olddo.id = olds.doctor_id
+            join ops.departments olddep on olddep.id = olds.department_id
+            where a.id = %s
+            """,
+            (replacement_id,),
+        ).fetchone()
+        payload = self._booking_payload(row, None)
+        payload["replaces_appointment"] = {
+            "appointment_no": row["replaces_appointment_no"],
+            "status": "rescheduled"
+            if row["replaces_status"] == "cancelled"
+            else row["replaces_status"],
+            "department": row["replaces_department"],
+            "doctor": row["replaces_doctor"],
+            "clinic_date": str(row["replaces_clinic_date"]),
+            "start_time": str(row["replaces_start_time"]),
+            "end_time": str(row["replaces_end_time"]),
+            "registration_type": row["replaces_registration_type"],
+            "fee": float(row["replaces_fee"]),
+            "location": row["replaces_location"],
+        }
+        return payload
+
+    @staticmethod
+    def _release_appointment_in_transaction(
+        conn: Any,
+        *,
+        appointment_id: Any,
+        schedule_id: Any,
+        status: str,
+        reason: str,
+    ) -> None:
+        conn.execute(
+            """
+            update ops.clinic_schedules
+            set remaining = least(capacity, remaining + 1)
+            where id = %s
+            """,
+            (schedule_id,),
+        )
+        conn.execute(
+            "update ops.appointments set status = %s where id = %s",
+            (status, appointment_id),
+        )
+        conn.execute(
+            """
+            insert into ops.appointment_events (appointment_id, event_type, detail)
+            values (%s, 'released', %s)
+            """,
+            (appointment_id, json.dumps({"reason": reason})),
+        )
+
     def cancel_appointment(self, *, appointment_no: str, reason: str) -> dict[str, Any]:
-        with self._ops() as conn, conn.transaction():
+        with (
+            self._invalidate_availability_on_exit(),
+            self._ops() as conn,
+            conn.transaction(),
+        ):
             row = conn.execute(
                 """
                 select a.*, s.id as schedule_id
@@ -630,6 +1089,18 @@ class HospitalRepository:
         department_code: str | None = None,
         top_k: int = 5,
     ) -> list[dict[str, Any]]:
+        normalized_query = " ".join(query.lower().split())
+        limit = max(1, min(top_k, 10))
+        cache_key = (
+            "knowledge",
+            normalized_query,
+            category or "",
+            department_code or "",
+            limit,
+        )
+        cached = self._knowledge_cache.get(cache_key)
+        if cached is not None:
+            return cached
         vector = vector_literal(self._embedder.embed_one(query))
         conditions = [
             "d.status = 'active'",
@@ -642,7 +1113,7 @@ class HospitalRepository:
         if department_code:
             conditions.append("(d.department_code = %s or d.department_code is null)")
             params.append(department_code)
-        params.append(max(1, min(top_k, 10)))
+        params.append(limit)
         with self._kb() as conn:
             rows = conn.execute(
                 f"""
@@ -662,7 +1133,7 @@ class HospitalRepository:
                 """,
                 tuple(params),
             ).fetchall()
-        return [
+        result = [
             {
                 "title": row["title"],
                 "category": row["category"],
@@ -674,14 +1145,19 @@ class HospitalRepository:
             }
             for row in rows
         ]
+        self._knowledge_cache.set(cache_key, result)
+        return result
 
     def _booking_payload(self, row: dict[str, Any] | None, token: str | None) -> dict[str, Any]:
         if row is None:
             return {}
+        status = row["status"]
+        if status == "cancelled" and row.get("cancel_reason") == "rescheduled":
+            status = "rescheduled"
         internal = {
             "hold_id": str(row["id"]),
             "appointment_no": row["appointment_no"],
-            "status": row["status"],
+            "status": status,
             "department": row.get("department_name"),
             "department_code": row.get("department_code"),
             "doctor": row.get("doctor_name"),
@@ -703,36 +1179,44 @@ class HospitalRepository:
             )
         return internal
 
-    def _expire_stale_holds(self) -> None:
-        with self._ops() as conn, conn.transaction():
+    def _maybe_expire_stale_holds(self) -> int:
+        now = monotonic()
+        if now - self._last_expiry_check < 5.0:
+            return 0
+        self._last_expiry_check = now
+        return self._expire_stale_holds()
+
+    def _expire_stale_holds(self) -> int:
+        with self._ops() as conn:
             rows = conn.execute(
                 """
-                select id, schedule_id
-                from ops.appointments
-                where status = 'held' and expires_at <= now()
-                for update skip locked
+                with expired as (
+                    update ops.appointments a
+                    set status = 'expired'
+                    where a.id in (
+                        select id
+                        from ops.appointments
+                        where status = 'held' and expires_at <= now()
+                        for update skip locked
+                    )
+                    returning a.id, a.schedule_id
+                ),
+                restored as (
+                    update ops.clinic_schedules s
+                    set remaining = least(s.capacity, s.remaining + 1)
+                    from expired e
+                    where s.id = e.schedule_id
+                    returning s.id
+                )
+                insert into ops.appointment_events (appointment_id, event_type, detail)
+                select e.id, 'released', jsonb_build_object('reason', 'hold_expired')
+                from expired e
+                returning appointment_id
                 """
             ).fetchall()
-            for row in rows:
-                conn.execute(
-                    """
-                    update ops.clinic_schedules
-                    set remaining = least(capacity, remaining + 1)
-                    where id = %s
-                    """,
-                    (row["schedule_id"],),
-                )
-                conn.execute(
-                    "update ops.appointments set status = 'expired' where id = %s",
-                    (row["id"],),
-                )
-                conn.execute(
-                    """
-                    insert into ops.appointment_events (appointment_id, event_type, detail)
-                    values (%s, 'released', %s)
-                    """,
-                    (row["id"], json.dumps({"reason": "hold_expired"})),
-                )
+        if rows:
+            self._invalidate_availability()
+        return len(rows)
 
     @staticmethod
     def _release_holds_in_transaction(

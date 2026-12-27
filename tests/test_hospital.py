@@ -55,6 +55,9 @@ def test_hospital_prompt_requires_natural_slot_summary() -> None:
     assert "release_booking_hold" in prompt
     assert "prepare_cancellation" in prompt
     assert "绝不能假装已经留号" in prompt
+    assert "prepare_reschedule" in prompt
+    assert "no_reschedulable_appointment" in prompt
+    assert "additional_booking=true" in prompt
     assert len(prompt) < 8000
 
 
@@ -159,6 +162,10 @@ def test_booking_token_stays_in_server_side_toolkit() -> None:
         def __init__(self) -> None:
             self.confirmed: dict[str, str] | None = None
 
+        def list_active_appointments(self, conversation_id: str) -> list[dict[str, object]]:
+            del conversation_id
+            return []
+
         def prepare_booking(self, **_: object) -> dict[str, object]:
             return {
                 "hold_id": "server-only-hold",
@@ -239,6 +246,10 @@ def test_cancellation_requires_two_server_side_steps() -> None:
         def __init__(self) -> None:
             self.cancelled: dict[str, str] | None = None
 
+        def list_active_appointments(self, conversation_id: str) -> list[dict[str, object]]:
+            del conversation_id
+            return [_appointment("DEMO-ABC12345", status="booked", doctor="赵文博")]
+
         def get_appointment(self, appointment_no: str) -> dict[str, object]:
             return {
                 "appointment_no": appointment_no,
@@ -270,9 +281,7 @@ def test_cancellation_requires_two_server_side_steps() -> None:
         ).tools()
     }
 
-    prepared = json.loads(
-        tools["prepare_cancellation"].invoke({"appointment_no": "DEMO-ABC12345"})
-    )
+    prepared = json.loads(tools["prepare_cancellation"].invoke({}))
     assert prepared["requires_explicit_confirmation"] is True
     assert repository.cancelled is None
     assert "cancel_appointment" not in tools
@@ -283,4 +292,199 @@ def test_cancellation_requires_two_server_side_steps() -> None:
         "appointment_no": "DEMO-ABC12345",
         "reason": "用户明确确认取消",
     }
+
+
+def _appointment(
+    appointment_no: str,
+    *,
+    status: str,
+    clinic_date: str = "2026-12-29",
+    doctor: str = "张明远",
+) -> dict[str, object]:
+    return {
+        "appointment_no": appointment_no,
+        "status": status,
+        "department": "内科",
+        "doctor": doctor,
+        "clinic_date": clinic_date,
+        "start_time": "09:00:00",
+        "end_time": "09:20:00",
+        "registration_type": "专家号",
+        "fee": 50,
+        "location": "门诊楼2层A区",
+    }
+
+
+def test_reschedule_without_active_appointment_does_not_create_booking() -> None:
+    class FakeRepository:
+        def __init__(self) -> None:
+            self.prepare_reschedule_calls = 0
+
+        def list_active_appointments(self, conversation_id: str) -> list[dict[str, object]]:
+            del conversation_id
+            return []
+
+        def prepare_reschedule(self, **_: object) -> dict[str, object]:
+            self.prepare_reschedule_calls += 1
+            return {}
+
+    repository = FakeRepository()
+    tools = {
+        tool.name: tool
+        for tool in HospitalToolkit(
+            repository=repository,  # type: ignore[arg-type]
+            conversation_id="test",
+        ).tools()
+    }
+    result = json.loads(tools["prepare_reschedule"].invoke({"new_schedule_id": 88}))
+
+    assert result["error"] == "no_reschedulable_appointment"
+    assert repository.prepare_reschedule_calls == 0
+    assert "不要创建预约" in result["next_step"]
+
+
+def test_multiple_active_appointments_require_explicit_target() -> None:
+    class FakeRepository:
+        def list_active_appointments(self, conversation_id: str) -> list[dict[str, object]]:
+            del conversation_id
+            return [
+                _appointment("DEMO-ONE", status="booked"),
+                _appointment("DEMO-TWO", status="booked", doctor="李静"),
+            ]
+
+    tools = {
+        tool.name: tool
+        for tool in HospitalToolkit(
+            repository=FakeRepository(),  # type: ignore[arg-type]
+            conversation_id="test",
+        ).tools()
+    }
+    result = json.loads(tools["prepare_reschedule"].invoke({"new_schedule_id": 88}))
+
+    assert result["error"] == "ambiguous_reschedule_target"
+    assert {item["appointment_no"] for item in result["candidates"]} == {
+        "DEMO-ONE",
+        "DEMO-TWO",
+    }
+
+
+def test_reschedule_prepare_and_confirm_are_two_phase() -> None:
+    class FakeRepository:
+        def __init__(self) -> None:
+            self.prepared: dict[str, object] | None = None
+            self.confirmed: dict[str, str] | None = None
+
+        def list_active_appointments(self, conversation_id: str) -> list[dict[str, object]]:
+            del conversation_id
+            return [_appointment("DEMO-OLD", status="booked")]
+
+        def prepare_reschedule(self, **payload: object) -> dict[str, object]:
+            self.prepared = payload
+            return {
+                "hold_id": "reschedule-hold",
+                "confirmation_token": "reschedule-token",
+                "appointment_no": "DEMO-NEW",
+                "status": "held",
+                "department": "内科",
+                "doctor": "张明远",
+                "clinic_date": "2026-12-31",
+                "start_time": "14:00:00",
+                "end_time": "14:20:00",
+                "registration_type": "专家号",
+                "fee": 50,
+                "location": "门诊楼2层A区",
+                "replaces_appointment": _appointment("DEMO-OLD", status="booked"),
+            }
+
+        def confirm_reschedule(self, **payload: str) -> dict[str, object]:
+            self.confirmed = payload
+            return {
+                "appointment_no": "DEMO-NEW",
+                "status": "booked",
+                "department": "内科",
+                "doctor": "张明远",
+                "clinic_date": "2026-12-31",
+                "start_time": "14:00:00",
+                "end_time": "14:20:00",
+                "registration_type": "专家号",
+                "fee": 50,
+                "location": "门诊楼2层A区",
+                "replaces_appointment": _appointment("DEMO-OLD", status="rescheduled"),
+            }
+
+    repository = FakeRepository()
+    tools = {
+        tool.name: tool
+        for tool in HospitalToolkit(
+            repository=repository,  # type: ignore[arg-type]
+            conversation_id="test",
+        ).tools()
+    }
+    prepared = json.loads(tools["prepare_reschedule"].invoke({"new_schedule_id": 88}))
+    serialized = json.dumps(prepared, ensure_ascii=False)
+
+    assert repository.prepared == {
+        "appointment_no": "DEMO-OLD",
+        "schedule_id": 88,
+        "conversation_id": "test",
+    }
+    assert repository.confirmed is None
+    assert prepared["original_appointment"]["appointment_no"] == "DEMO-OLD"
+    assert "reschedule-token" not in serialized
+    assert "reschedule-hold" not in serialized
+
+    confirmed = json.loads(tools["confirm_reschedule"].invoke({}))
+    assert repository.confirmed == {
+        "hold_id": "reschedule-hold",
+        "confirmation_token": "reschedule-token",
+    }
+    assert confirmed["original_appointment"]["status"] == "rescheduled"
+
+
+def test_existing_booking_blocks_accidental_second_booking() -> None:
+    class FakeRepository:
+        def __init__(self) -> None:
+            self.created = 0
+
+        def list_active_appointments(self, conversation_id: str) -> list[dict[str, object]]:
+            del conversation_id
+            return [_appointment("DEMO-OLD", status="booked")]
+
+        def prepare_booking(self, **_: object) -> dict[str, object]:
+            self.created += 1
+            return {
+                "hold_id": "new-hold",
+                "confirmation_token": "new-token",
+                "appointment_no": "DEMO-NEW",
+                "status": "held",
+                "department": "内科",
+                "doctor": "张明远",
+                "clinic_date": "2026-12-31",
+                "start_time": "14:00:00",
+                "end_time": "14:20:00",
+                "registration_type": "专家号",
+                "fee": 50,
+                "location": "门诊楼2层A区",
+            }
+
+    repository = FakeRepository()
+    tools = {
+        tool.name: tool
+        for tool in HospitalToolkit(
+            repository=repository,  # type: ignore[arg-type]
+            conversation_id="test",
+        ).tools()
+    }
+
+    blocked = json.loads(tools["prepare_booking"].invoke({"schedule_id": 88}))
+    assert "已经有有效预约" in blocked["error"]
+    assert repository.created == 0
+
+    allowed = json.loads(
+        tools["prepare_booking"].invoke(
+            {"schedule_id": 88, "additional_booking": True}
+        )
+    )
+    assert allowed["requires_explicit_confirmation"] is True
+    assert repository.created == 1
 

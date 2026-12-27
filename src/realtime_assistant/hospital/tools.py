@@ -32,11 +32,22 @@ def _dump(payload: Any) -> str:
     return json.dumps(payload, ensure_ascii=False, default=str)
 
 
+def _public_reschedule_result(result: dict[str, Any]) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "new_appointment": public_booking_payload(result),
+    }
+    replaced = result.get("replaces_appointment")
+    if isinstance(replaced, dict):
+        payload["original_appointment"] = public_booking_payload(replaced)
+    return payload
+
+
 class HospitalToolkit:
     def __init__(self, repository: HospitalRepository, conversation_id: str) -> None:
         self._repository = repository
         self._conversation_id = conversation_id
         self._pending_hold: dict[str, str] | None = None
+        self._pending_reschedule: dict[str, str] | None = None
         self._pending_cancellation: dict[str, str] | None = None
 
     def tools(self) -> tuple[BaseTool, ...]:
@@ -51,6 +62,10 @@ class HospitalToolkit:
             self._prepare_booking_tool(),
             self._confirm_booking_tool(),
             self._release_booking_hold_tool(),
+            self._list_active_appointments_tool(),
+            self._prepare_reschedule_tool(),
+            self._confirm_reschedule_tool(),
+            self._release_reschedule_hold_tool(),
             self._get_appointment_tool(),
             self._prepare_cancellation_tool(),
             self._confirm_cancellation_tool(),
@@ -220,7 +235,26 @@ class HospitalToolkit:
         )
 
     def _prepare_booking_tool(self) -> BaseTool:
-        def prepare_booking(schedule_id: int, idempotency_key: str | None = None) -> str:
+        def prepare_booking(
+            schedule_id: int,
+            additional_booking: bool = False,
+            idempotency_key: str | None = None,
+        ) -> str:
+            active = self._repository.list_active_appointments(self._conversation_id)
+            if active and not additional_booking:
+                public_active = [public_booking_payload(item) for item in active]
+                return _dump(
+                    {
+                        "error": "当前会话已经有有效预约",
+                        "active_appointments": public_active,
+                        "next_step": (
+                            "先判断用户是要改约还是再加一个预约。"
+                            "改到别的日期必须使用 prepare_reschedule；"
+                            "只有用户明确说再约一个或给家人另约时，"
+                            "才能把 additional_booking 设为 true 后重试。"
+                        ),
+                    }
+                )
             try:
                 result = self._repository.prepare_booking(
                     schedule_id=schedule_id,
@@ -229,6 +263,7 @@ class HospitalToolkit:
                 )
             except ValueError as exc:
                 return _dump({"error": str(exc)})
+            self._pending_reschedule = None
             if result.get("status") == "held":
                 self._pending_hold = {
                     "hold_id": str(result["hold_id"]),
@@ -255,6 +290,9 @@ class HospitalToolkit:
             description=(
                 "预占一个模拟号源并返回可口述的待确认摘要。内部预占信息留在服务端。"
                 "用户选定具体医生和时间后应立即调用；成功前不能声称已经留号。"
+                "如果当前会话已有有效预约，默认会拒绝，防止把改约误做成第二个预约。"
+                "改时间应使用 prepare_reschedule；只有用户明确要求再约一个或给他人另约时，"
+                "才设置 additional_booking=true。"
                 "调用成功后复核科室、医生、日期、时间、挂号费和十分钟保留时间，"
                 "等待用户明确确认后才能调用 confirm_booking。"
             ),
@@ -263,6 +301,13 @@ class HospitalToolkit:
     def _confirm_booking_tool(self) -> BaseTool:
         def confirm_booking() -> str:
             if self._pending_hold is None:
+                if self._pending_reschedule is not None:
+                    return _dump(
+                        {
+                            "error": "当前待确认的是改约，不是新预约",
+                            "next_step": "按改约摘要向用户确认，确认后调用 confirm_reschedule。",
+                        }
+                    )
                 return _dump(
                     {
                         "error": "当前没有待确认的预占",
@@ -303,6 +348,14 @@ class HospitalToolkit:
     def _release_booking_hold_tool(self) -> BaseTool:
         def release_booking_hold() -> str:
             if self._pending_hold is None:
+                if self._pending_reschedule is not None:
+                    return _dump(
+                        {
+                            "released": False,
+                            "message": "当前待释放的是改约预占",
+                            "next_step": "调用 release_reschedule_hold，原预约会保持不变。",
+                        }
+                    )
                 return _dump({"released": False, "message": "当前没有待确认的预占"})
             appointment_no = self._pending_hold["appointment_no"]
             try:
@@ -329,6 +382,181 @@ class HospitalToolkit:
             ),
         )
 
+    def _list_active_appointments_tool(self) -> BaseTool:
+        def list_active_appointments() -> str:
+            appointments = self._repository.list_active_appointments(self._conversation_id)
+            public = [public_booking_payload(item) for item in appointments]
+            return _dump(
+                {
+                    "active_appointments": public,
+                    "count": len(public),
+                    "next_step": (
+                        "没有预约时可用于确认当前会话状态；存在多个预约时，"
+                        "必须让用户说明要改哪一个。"
+                    ),
+                }
+            )
+
+        return StructuredTool.from_function(
+            func=list_active_appointments,
+            name="list_active_appointments",
+            description=(
+                "查询当前会话里尚未开始的已确认预约。用于判断用户说换时间时，"
+                "是改已有预约、更改待确认选择，还是仅重新查询号源。"
+            ),
+        )
+
+    def _prepare_reschedule_tool(self) -> BaseTool:
+        def prepare_reschedule(
+            new_schedule_id: int,
+            appointment_no: str | None = None,
+        ) -> str:
+            if appointment_no is None:
+                active = self._repository.list_active_appointments(self._conversation_id)
+                if not active:
+                    return _dump(
+                        {
+                            "error": "no_reschedulable_appointment",
+                            "message": "当前会话没有可改约的有效预约",
+                            "suggested_action": "ask_whether_to_query_or_create_new_booking",
+                            "next_step": (
+                                "不要创建预约。先问用户是想查询新时间的号源，"
+                                "还是想新约一个号；用户明确要新约后再用 prepare_booking。"
+                            ),
+                        }
+                    )
+                if len(active) > 1:
+                    candidates = [public_booking_payload(item) for item in active]
+                    return _dump(
+                        {
+                            "error": "ambiguous_reschedule_target",
+                            "candidates": candidates,
+                            "next_step": (
+                                "当前有多个有效预约，请复述候选并让用户明确选择要改哪一个。"
+                            ),
+                        }
+                    )
+                appointment_no = str(active[0]["appointment_no"])
+
+            try:
+                result = self._repository.prepare_reschedule(
+                    appointment_no=appointment_no,
+                    schedule_id=new_schedule_id,
+                    conversation_id=self._conversation_id,
+                )
+            except ValueError as exc:
+                return _dump({"error": str(exc)})
+
+            if result.get("status") == "held":
+                self._pending_reschedule = {
+                    "hold_id": str(result["hold_id"]),
+                    "confirmation_token": str(result["confirmation_token"]),
+                    "appointment_no": str(result["appointment_no"]),
+                    "original_appointment_no": str(
+                        result["replaces_appointment"]["appointment_no"]
+                    ),
+                }
+            else:
+                self._pending_reschedule = None
+            self._pending_hold = None
+            self._pending_cancellation = None
+            payload = _public_reschedule_result(result)
+            payload.update(
+                {
+                    "hold_minutes": 10,
+                    "requires_explicit_confirmation": result.get("status") == "held",
+                    "next_step": (
+                        "同时复述原预约和新号源，明确说明确认后会取消原预约；"
+                        "用户明确确认后才能调用 confirm_reschedule。"
+                    ),
+                }
+            )
+            return _dump(payload)
+
+        return StructuredTool.from_function(
+            func=prepare_reschedule,
+            name="prepare_reschedule",
+            description=(
+                "用户已有已确认预约，并想把时间或医生换到新号源时，先预占新号源。"
+                "本工具不会取消原预约，只准备替换；原预约在确认前保持不变。"
+                "不传 appointment_no 时，如果当前会话只有一个有效预约会自动选中；"
+                "没有有效预约会返回 no_reschedulable_appointment，绝不能自动新约。"
+            ),
+        )
+
+    def _confirm_reschedule_tool(self) -> BaseTool:
+        def confirm_reschedule() -> str:
+            if self._pending_reschedule is None:
+                if self._pending_hold is not None:
+                    return _dump(
+                        {
+                            "error": "当前待确认的是新预约，不是改约",
+                            "next_step": "按新预约摘要向用户确认，确认后调用 confirm_booking。",
+                        }
+                    )
+                return _dump(
+                    {
+                        "error": "当前没有待确认的改约",
+                        "next_step": "先用 prepare_reschedule 查询并预占新号源。",
+                    }
+                )
+            try:
+                result = self._repository.confirm_reschedule(
+                    hold_id=self._pending_reschedule["hold_id"],
+                    confirmation_token=self._pending_reschedule["confirmation_token"],
+                )
+            except ValueError as exc:
+                self._pending_reschedule = None
+                return _dump(
+                    {
+                        "error": str(exc),
+                        "next_step": "说明原预约当前是否保留，并主动提供重新选号。",
+                    }
+                )
+            self._pending_reschedule = None
+            payload = _public_reschedule_result(result)
+            payload["demo"] = True
+            return _dump(payload)
+
+        return StructuredTool.from_function(
+            func=confirm_reschedule,
+            name="confirm_reschedule",
+            description=(
+                "用户明确确认改约后，原子完成新预约并取消原预约。"
+                "本工具不需要参数，不能在新号源未准备时调用。"
+            ),
+        )
+
+    def _release_reschedule_hold_tool(self) -> BaseTool:
+        def release_reschedule_hold() -> str:
+            if self._pending_reschedule is None:
+                return _dump({"released": False, "message": "当前没有待确认的改约预占"})
+            replacement_no = self._pending_reschedule["appointment_no"]
+            try:
+                result = self._repository.cancel_appointment(
+                    appointment_no=replacement_no,
+                    reason="用户放弃改约，保留原预约",
+                )
+            except ValueError as exc:
+                return _dump({"error": str(exc)})
+            self._pending_reschedule = None
+            return _dump(
+                {
+                    "released": bool(result.get("released")),
+                    "replacement_appointment_no": replacement_no,
+                    "original_unchanged": True,
+                }
+            )
+
+        return StructuredTool.from_function(
+            func=release_reschedule_hold,
+            name="release_reschedule_hold",
+            description=(
+                "用户放弃改约或重新选时间时，只释放待确认的新号源，"
+                "原预约保持不变。本工具不需要参数。"
+            ),
+        )
+
     def _get_appointment_tool(self) -> BaseTool:
         def get_appointment(appointment_no: str) -> str:
             result = self._repository.get_appointment(appointment_no)
@@ -345,7 +573,27 @@ class HospitalToolkit:
         )
 
     def _prepare_cancellation_tool(self) -> BaseTool:
-        def prepare_cancellation(appointment_no: str) -> str:
+        def prepare_cancellation(appointment_no: str | None = None) -> str:
+            if appointment_no is None:
+                active = self._repository.list_active_appointments(self._conversation_id)
+                if not active:
+                    return _dump(
+                        {
+                            "error": "no_cancellable_appointment",
+                            "message": "当前会话没有可取消的有效预约",
+                        }
+                    )
+                if len(active) > 1:
+                    return _dump(
+                        {
+                            "error": "ambiguous_cancellation_target",
+                            "candidates": [
+                                public_booking_payload(item) for item in active
+                            ],
+                            "next_step": "请复述多个有效预约，让用户明确选择要取消哪一个。",
+                        }
+                    )
+                appointment_no = str(active[0]["appointment_no"])
             appointment = self._repository.get_appointment(appointment_no)
             if not appointment:
                 return _dump({"error": "预约不存在"})
@@ -366,6 +614,34 @@ class HospitalToolkit:
                         "next_step": "说明这个预占已经失效，不需要再次取消。",
                     }
                 )
+            if public.get("status") == "rescheduled":
+                return _dump(
+                    {
+                        "appointment": public,
+                        "already_rescheduled": True,
+                        "next_step": "说明这个预约已经改到其他时间，不需要再次取消。",
+                    }
+                )
+            if public.get("status") == "held":
+                return _dump(
+                    {
+                        "appointment": public,
+                        "next_step": (
+                            "这是尚未确认的预占，不要走取消预约流程；"
+                            "请确认用户是否要放弃当前预占。"
+                        ),
+                    }
+                )
+            if self._pending_reschedule is not None:
+                replacement_no = self._pending_reschedule["appointment_no"]
+                try:
+                    self._repository.cancel_appointment(
+                        appointment_no=replacement_no,
+                        reason="用户转为取消原预约，释放改约预占",
+                    )
+                except ValueError:
+                    pass
+                self._pending_reschedule = None
             self._pending_cancellation = {"appointment_no": appointment_no}
             return _dump(
                 {
@@ -383,6 +659,8 @@ class HospitalToolkit:
             name="prepare_cancellation",
             description=(
                 "用户提出取消预约后，先查询并准备取消摘要，不会真正取消。"
+                "当前会话只有一个有效预约时可省略 appointment_no 自动定位；"
+                "有多个有效预约时必须让用户选择。"
                 "调用后必须复述医生和就诊时间，等待用户明确确认。"
             ),
         )

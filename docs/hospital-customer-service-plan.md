@@ -260,7 +260,10 @@ pgvector 知识库   预约/医生/排班/审计
 | `prepare_booking` | 锁定号源并返回待确认摘要，不直接完成预约 |
 | `confirm_booking` | 用户明确确认后，用确认令牌完成模拟预约 |
 | `release_booking_hold` | 用户放弃或重新选号时释放当前预占 |
-| `reschedule_appointment` | 改约，必须二次确认 |
+| `list_active_appointments` | 查询当前会话的有效预约，用于判断查询、改约和新增 |
+| `prepare_reschedule` | 预占新号源，原预约保持不变 |
+| `confirm_reschedule` | 原子替换原预约并释放旧号源 |
+| `release_reschedule_hold` | 放弃改约，只释放新预占 |
 | `prepare_cancellation` | 查询并准备取消摘要，不直接取消 |
 | `confirm_cancellation` | 用户明确确认后取消预约并释放号源 |
 | `send_confirmation` | 模拟短信/微信通知，不接真实通道时只写审计 |
