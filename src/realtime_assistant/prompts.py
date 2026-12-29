@@ -1,3 +1,9 @@
+"""系统提示词的唯一构建入口。
+
+提示词约束语音场景下的回答长度、纯口语输出和工具使用边界。调用方只需传入
+助手名称和可选时间，测试也能通过 ``now`` 注入固定时间。
+"""
+
 from __future__ import annotations
 
 from datetime import datetime
@@ -5,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 from langchain_core.prompts import PromptTemplate
 
+# 模板保留为 LangChain PromptTemplate，便于后续接入变量校验或提示词管理。
 _INSTRUCTION_TEMPLATE = PromptTemplate.from_template(
     """你是{assistant_name}，一个通过实时语音与用户交谈的助手。
 
@@ -22,6 +29,10 @@ _INSTRUCTION_TEMPLATE = PromptTemplate.from_template(
 
 
 def build_instructions(assistant_name: str, *, now: datetime | None = None) -> str:
+    """生成当前会话的系统提示词。
+
+    ``now`` 仅用于测试和可复现运行；生产调用默认使用上海时区。
+    """
     current = now or datetime.now(ZoneInfo("Asia/Shanghai"))
     return _INSTRUCTION_TEMPLATE.format(
         assistant_name=assistant_name,

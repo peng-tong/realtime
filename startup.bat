@@ -4,12 +4,14 @@ title Realtime Voice Assistant Launcher
 cd /d "%~dp0"
 set "UV_LINK_MODE=copy"
 
+rem One-click development launcher: check uv, create .env, start backend, open desktop.
 echo.
 echo ==========================================
 echo   Realtime Voice Assistant
 echo ==========================================
 echo.
 
+rem uv supplies both dependency synchronization and project entry points.
 where uv >nul 2>nul
 if errorlevel 1 (
     echo [ERROR] uv is not installed or not in PATH.
@@ -19,6 +21,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
+rem Keep local credentials out of version control by creating .env on first run.
 if not exist ".env" (
     if not exist ".env.example" (
         echo [ERROR] Missing .env and .env.example.
@@ -30,6 +33,7 @@ if not exist ".env" (
     echo [INFO] Created .env from .env.example.
 )
 
+rem Allow the API key to come from either the current shell or .env.
 if not defined DASHSCOPE_API_KEY (
     for /f "usebackq tokens=1,* delims==" %%A in (`findstr /b /c:"DASHSCOPE_API_KEY=" ".env" 2^>nul`) do (
         set "DASHSCOPE_API_KEY=%%B"
@@ -44,6 +48,7 @@ if not defined DASHSCOPE_API_KEY (
     echo.
 )
 
+rem Step 1: install the locked dependency set into the local virtual environment.
 echo [1/3] Syncing Python dependencies...
 call uv sync
 if errorlevel 1 (
@@ -53,6 +58,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
+rem Step 2: reuse a healthy backend on port 8000, otherwise start it minimized.
 echo [2/3] Checking backend...
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; try { $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 'http://127.0.0.1:8000/api/health'; if ($r.StatusCode -eq 200) { exit 0 } } catch { }; exit 1" >nul 2>nul
 if not errorlevel 1 goto backend_ready
@@ -60,6 +66,7 @@ if not errorlevel 1 goto backend_ready
 echo       Backend is not running. Starting it...
 start "Realtime Assistant Backend" /min /d "%~dp0" cmd /k "uv run realtime-server"
 
+rem Poll for at most 20 seconds while Uvicorn imports modules and binds the port.
 set /a BACKEND_TRIES=0
 :wait_backend
 timeout /t 1 /nobreak >nul
@@ -78,6 +85,7 @@ exit /b 1
 :backend_ready
 echo       Backend ready: http://127.0.0.1:8000
 
+rem Step 3: run the desktop in this window; the backend stays in its own console.
 echo [3/3] Starting desktop...
 echo.
 call uv run realtime-desktop

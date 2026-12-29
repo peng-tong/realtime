@@ -1,3 +1,10 @@
+"""浏览器/桌面端与实时模型 Provider 之间的会话桥接。
+
+一个 WebSocket 会话对应一个 ``SessionBridge``。桥接层负责首包协商、双向
+消息循环、VAD 打断、文字输入、工具执行和会话历史，并把上游事件统一转换为
+项目协议。
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -11,6 +18,12 @@ from langchain_core.tools import BaseTool
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from realtime_assistant.config import Settings
+from realtime_assistant.engines.base import (
+    ConversationEngine,
+    ConversationEngineConfig,
+    ProviderError,
+)
+from realtime_assistant.engines.factory import create_engine
 from realtime_assistant.hospital.prompts import build_hospital_instructions
 from realtime_assistant.hospital.red_flags import (
     detect_red_flag,
@@ -20,12 +33,6 @@ from realtime_assistant.hospital.service import HospitalService
 from realtime_assistant.memory import SessionMemory, SessionStore
 from realtime_assistant.prompts import build_instructions
 from realtime_assistant.protocol import StartOptions, audio_format
-from realtime_assistant.providers.base import (
-    ProviderError,
-    ProviderSessionConfig,
-    RealtimeProvider,
-)
-from realtime_assistant.providers.dashscope import DashScopeRealtimeProvider
 from realtime_assistant.server.mapping import map_provider_event
 from realtime_assistant.tools import (
     execute_tool,
@@ -36,24 +43,33 @@ from realtime_assistant.tools import (
 
 logger = logging.getLogger(__name__)
 
-ProviderFactory = Callable[[ProviderSessionConfig], RealtimeProvider]
+ProviderFactory = Callable[[ConversationEngineConfig], ConversationEngine]
 
 
 class ClientSender:
+    """串行化向客户端写出的消息。
+
+    Starlette WebSocket 不保证并发写入安全。桥接层把 JSON 和二进制消息放入
+    单队列，由唯一发送任务按顺序写出；发送音频时也不会阻塞事件处理循环。
+    """
+
     def __init__(self, websocket: WebSocket) -> None:
         self._ws = websocket
         self._queue: asyncio.Queue[tuple[str, Any] | None] = asyncio.Queue(maxsize=256)
         self._closed = False
 
     async def send_json(self, payload: dict[str, Any]) -> None:
+        """排队发送 JSON 事件。"""
         if not self._closed:
             await self._queue.put(("json", payload))
 
     async def send_bytes(self, payload: bytes) -> None:
+        """排队发送原始 PCM 音频。"""
         if not self._closed:
             await self._queue.put(("bytes", payload))
 
     async def close(self) -> None:
+        """投递关闭哨兵，让 ``run`` 退出。"""
         if not self._closed:
             self._closed = True
             try:
@@ -62,9 +78,10 @@ class ClientSender:
                 pass
 
     async def run(self) -> None:
+        """按 FIFO 顺序发送队列消息，直到关闭哨兵或连接断开。"""
         while True:
             item = await self._queue.get()
-            if item is None:
+            if item is None:  # None 是关闭哨兵，不进入 WebSocket。
                 return
             kind, payload = item
             try:
@@ -78,6 +95,8 @@ class ClientSender:
 
 
 class SessionBridge:
+    """管理一次实时对话的完整生命周期。"""
+
     def __init__(
         self,
         *,
@@ -88,6 +107,7 @@ class SessionBridge:
         hospital_service: HospitalService | None = None,
         provider_factory: ProviderFactory | None = None,
     ) -> None:
+        """保存会话依赖并初始化打断控制状态。"""
         self._ws = websocket
         self._settings = settings
         self._sessions = sessions
@@ -98,34 +118,29 @@ class SessionBridge:
         self._active_tools: tuple[BaseTool, ...] = self._tools
         self._last_red_flag_text: str | None = None
         self._provider_factory = provider_factory or self._default_provider
-        self._last_state = ""
-        self._assistant_speaking = False
-        self._response_active = False
-        self._audio_suppressed = False
+        self._last_state = ""  # 去掉重复 state 事件，降低前端刷新频率。
+        self._assistant_speaking = False  # 当前是否已经向客户端输出音频。
+        self._response_active = False  # 上游是否正在生成一轮回复。
+        self._audio_suppressed = False  # 用户打断/文字输入后丢弃旧回复音频。
         self._tool_response_pending = False
 
-    def _default_provider(self, config: ProviderSessionConfig) -> RealtimeProvider:
-        api_key = self._settings.api_key
-        if not api_key:
-            raise ProviderError(
-                "服务端缺少 DASHSCOPE_API_KEY，请在 .env 中配置后重启",
-                code="missing_api_key",
-            )
-        return DashScopeRealtimeProvider(
-            base_url=self._settings.resolved_base_url,
-            api_key=api_key,
-            workspace_id=self._settings.dashscope_workspace_id,
-            config=config,
-        )
+    def _default_provider(
+        self,
+        config: ConversationEngineConfig,
+    ) -> ConversationEngine:
+        """按环境变量选择 Realtime 或通用大模型引擎。"""
+        return create_engine(self._settings, config)
 
     async def run(self) -> None:
+        """接受连接、协商首包，并并行运行客户端和 Provider 循环。"""
         await self._ws.accept()
         sender = ClientSender(self._ws)
         sender_task = asyncio.create_task(sender.run(), name="client-sender")
-        provider: RealtimeProvider | None = None
+        provider: ConversationEngine | None = None
         memory: SessionMemory | None = None
 
         try:
+            # 首包有独立超时，避免空闲连接长期占用服务端资源。
             raw_start = await asyncio.wait_for(self._ws.receive_text(), timeout=10.0)
             options = StartOptions.model_validate_json(raw_start)
             if options.type != "start":
@@ -154,25 +169,39 @@ class SessionBridge:
                 self._active_tools = self._tools
 
             config = self._provider_config(options)
-            if not self._settings.api_key:
-                raise ProviderError(
-                    "服务端缺少 DASHSCOPE_API_KEY，请在 .env 中配置后重启",
-                    code="missing_api_key",
-                )
-
             provider = self._provider_factory(config)
             await provider.connect()
 
+            # 上游连接成功后才创建会话历史；医院模式也已完成数据库会话初始化。
             memory = self._sessions.create(session_id)
             await sender.send_json(
                 {
                     "type": "ready",
                     "session_id": session_id,
                     "provider": "dashscope",
+                    "engine": self._settings.conversation_engine,
                     "model": config.model,
-                    "voice": config.voice,
+                    "voice": (
+                        config.voice
+                        if self._settings.conversation_engine == "realtime"
+                        else None
+                    ),
                     "assistant_name": self._settings.assistant_name,
-                    "audio": audio_format(),
+                    "audio": (
+                        audio_format()
+                        if self._settings.active_audio_enabled
+                        else None
+                    ),
+                    "capabilities": {
+                        "audio": self._settings.active_audio_enabled,
+                        "text_input": True,
+                        "streaming": (
+                            self._settings.general_llm_streaming
+                            if self._settings.conversation_engine == "general"
+                            else True
+                        ),
+                        "engine": self._settings.conversation_engine,
+                    },
                     "mode": self._mode,
                     "conversation_id": self._conversation_id,
                     "hospital_name": (
@@ -191,6 +220,7 @@ class SessionBridge:
             provider_task = asyncio.create_task(
                 self._provider_loop(provider, sender, memory), name="provider-loop"
             )
+            # 任一方向先结束（客户端断开或上游关闭）都结束整场会话。
             done, pending = await asyncio.wait(
                 {client_task, provider_task}, return_when=asyncio.FIRST_COMPLETED
             )
@@ -212,6 +242,7 @@ class SessionBridge:
             logger.exception("Realtime session failed")
             await self._safe_error(sender, "server_error", f"会话异常：{exc}")
         finally:
+            # 无论成功、异常还是取消，都按依赖顺序释放上游和发送任务。
             if provider is not None:
                 await provider.close()
             await sender.close()
@@ -227,7 +258,11 @@ class SessionBridge:
                         logger.exception("Failed to close hospital conversation")
                 logger.info("Session %s closed", memory.session_id)
 
-    def _provider_config(self, options: StartOptions) -> ProviderSessionConfig:
+    def _provider_config(
+        self,
+        options: StartOptions,
+    ) -> ConversationEngineConfig:
+        """合并医院或通用模式配置，并应用客户端首包覆盖值。"""
         if self._mode == "hospital":
             instructions = options.instructions or build_hospital_instructions(
                 self._settings.hospital_name
@@ -238,10 +273,24 @@ class SessionBridge:
             )
         tools = (
             tool_specs(self._active_tools)
-            if self._settings.realtime_enable_tools and self._active_tools
+            if self._settings.active_tools_enabled and self._active_tools
             else []
         )
-        return ProviderSessionConfig(
+        if self._settings.conversation_engine == "general":
+            return ConversationEngineConfig(
+                model=self._settings.general_llm_model,
+                instructions=instructions,
+                voice="",
+                max_history_turns=self._settings.general_llm_max_history_turns,
+                enable_search=False,
+                enable_audio=False,
+                tools=tools,
+                temperature=self._settings.general_llm_temperature,
+                max_tokens=self._settings.general_llm_max_tokens,
+                streaming=self._settings.general_llm_streaming,
+            )
+
+        return ConversationEngineConfig(
             model=self._settings.realtime_model,
             voice=options.voice or self._settings.realtime_voice,
             instructions=instructions,
@@ -255,15 +304,17 @@ class SessionBridge:
             ),
             max_history_turns=self._settings.realtime_max_history_turns,
             enable_search=self._settings.realtime_enable_search,
+            enable_audio=self._settings.realtime_enable_audio,
             tools=tools,
         )
 
     async def _client_loop(
         self,
-        provider: RealtimeProvider,
+        provider: ConversationEngine,
         sender: ClientSender,
         memory: SessionMemory,
     ) -> None:
+        """持续读取客户端消息，二进制视为 PCM，文本视为 JSON 控制命令。"""
         while True:
             message = await self._ws.receive()
             if message["type"] == "websocket.disconnect":
@@ -271,6 +322,17 @@ class SessionBridge:
 
             pcm = message.get("bytes")
             if pcm is not None:
+                if not self._settings.active_audio_enabled:
+                    await sender.send_json(
+                        {
+                            "type": "error",
+                            "code": "audio_disabled",
+                            "message": "当前为纯文字模式，未启用语音输入",
+                            "fatal": False,
+                        }
+                    )
+                    continue
+                # 100 ms 的 16 kHz PCM 约 3.2 KB；128 KB 上限用于拒绝异常大包。
                 if len(pcm) > 128_000:
                     await sender.send_json(
                         {
@@ -292,10 +354,11 @@ class SessionBridge:
     async def _handle_client_command(
         self,
         raw: str,
-        provider: RealtimeProvider,
+        provider: ConversationEngine,
         sender: ClientSender,
         memory: SessionMemory,
     ) -> None:
+        """解析并执行 ``ping``、``cancel``、``commit``、``text`` 命令。"""
         import json
 
         try:
@@ -321,6 +384,7 @@ class SessionBridge:
 
         if command_type == "cancel":
             await provider.cancel()
+            # 上游取消是异步的，本地先进入抑制状态，丢弃取消前已在途的音频。
             self._assistant_speaking = False
             self._response_active = False
             self._audio_suppressed = True
@@ -330,6 +394,16 @@ class SessionBridge:
             return
 
         if command_type == "commit":
+            if not self._settings.active_audio_enabled:
+                await sender.send_json(
+                    {
+                        "type": "error",
+                        "code": "audio_disabled",
+                        "message": "当前为纯文字模式，不能提交音频",
+                        "fatal": False,
+                    }
+                )
+                return
             await provider.commit()
             await provider.create_response()
             await self._send_state(sender, "thinking", "manual_commit")
@@ -350,6 +424,7 @@ class SessionBridge:
                 )
                 return
             if self._assistant_speaking or self._response_active:
+                # 文字输入天然构成打断；短暂等待让取消事件先于新输入到达上游。
                 await provider.cancel()
                 self._response_active = False
                 self._assistant_speaking = False
@@ -391,13 +466,19 @@ class SessionBridge:
 
     async def _provider_loop(
         self,
-        provider: RealtimeProvider,
+        provider: ConversationEngine,
         sender: ClientSender,
         memory: SessionMemory,
     ) -> None:
+        """持续消费上游事件，维护本地状态与会话历史，再转交客户端。"""
         async for event in provider.receive():
             event_type = event.type
 
+            # 纯文字模式在服务端兜底丢弃音频，避免上游忽略模态设置时向前端发送音频。
+            if not self._settings.active_audio_enabled and event_type == "response.audio.delta":
+                continue
+
+            # VAD 或手动取消后，上游可能仍有一小段旧音频在途，直接丢弃。
             if event_type == "response.audio.delta" and self._audio_suppressed:
                 continue
 
@@ -406,6 +487,7 @@ class SessionBridge:
                 continue
 
             if event_type == "conversation.item.input_audio_transcription.completed":
+                # 使用最终转写写历史，避免存储 ASR 增量快照。
                 transcript = event.data.get("transcript")
                 if isinstance(transcript, str):
                     memory.add_user(transcript)
@@ -427,6 +509,7 @@ class SessionBridge:
                     memory.add_assistant(transcript)
 
             if event_type == "input_audio_buffer.speech_started":
+                # 用户重新开口即构成打断；后续旧响应事件不再播放。
                 self._assistant_speaking = False
                 self._response_active = False
                 self._audio_suppressed = True
@@ -435,6 +518,7 @@ class SessionBridge:
                 self._assistant_speaking = True
 
             if event_type == "response.created":
+                # 新一轮回复开始，解除上一轮取消留下的音频抑制。
                 self._response_active = True
                 self._audio_suppressed = False
 
@@ -463,9 +547,10 @@ class SessionBridge:
     async def _handle_tool_call(
         self,
         data: dict[str, Any],
-        provider: RealtimeProvider,
+        provider: ConversationEngine,
         sender: ClientSender,
     ) -> None:
+        """执行模型请求的工具，并把结果回传模型和客户端。"""
         call_id = str(data.get("call_id") or "")
         name = str(data.get("name") or "")
         arguments = str(data.get("arguments") or "{}")
@@ -483,6 +568,7 @@ class SessionBridge:
         )
         await self._send_state(sender, "thinking", f"tool:{name}")
 
+        # 工具可能包含阻塞 I/O，放线程池执行以保持 WebSocket 事件循环可用。
         result = await asyncio.to_thread(execute_tool, self._active_tools, name, arguments)
         await provider.send_tool_output(call_id, result)
         self._tool_response_pending = True
@@ -513,7 +599,7 @@ class SessionBridge:
 
     async def _handle_red_flag(
         self,
-        provider: RealtimeProvider,
+        provider: ConversationEngine,
         sender: ClientSender,
         text: str,
         rule: dict[str, Any],
@@ -554,6 +640,7 @@ class SessionBridge:
                 logger.exception("Failed to record red flag")
 
     async def _send_state(self, sender: ClientSender, state: str, detail: str = "") -> None:
+        """仅在状态值变化时发送 ``state``，避免高频音频事件造成状态风暴。"""
         if state == self._last_state:
             return
         self._last_state = state
@@ -564,6 +651,7 @@ class SessionBridge:
 
     @staticmethod
     async def _safe_error(sender: ClientSender, code: str, message: str) -> None:
+        """尽力发送致命错误；发送失败由外层关闭流程兜底。"""
         await sender.send_json(
             {"type": "error", "code": code, "message": message, "fatal": True}
         )
