@@ -70,14 +70,27 @@ class HospitalToolkit:
                 age_years=age_years,
                 sex=sex,
             )
-            return _dump({"departments": result})
+            return _dump(
+                {
+                    "departments": result,
+                    "reply_rule": (
+                        "只能从 departments 中选择当前医院真实存在的科室，"
+                        "科室名称必须原样使用；不得补充消化内科等未返回科室。"
+                        "缺少年龄或大人/孩子信息且候选包含儿科和成人科室时，"
+                        "先用一句话补问，不要猜年龄。"
+                        "推荐科室后继续询问是否需要查询最近的号源。"
+                    ),
+                }
+            )
 
         return StructuredTool.from_function(
             func=search_departments,
             name="search_departments",
             description=(
                 "根据用户症状、年龄和性别查询候选就诊科室。"
-                "返回科室名称、位置、年龄限制和匹配原因。"
+                "只用于医院客服的科室路由，不用于诊断或健康建议。"
+                "调用前尽量确认患者年龄或大人/孩子、持续时间和危险信号。"
+                "返回科室名称、位置、年龄限制和匹配原因；回复时只能使用返回值中的科室。"
             ),
         )
 

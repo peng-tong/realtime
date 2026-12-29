@@ -33,6 +33,8 @@ def test_more_natural_red_flag_phrases_are_covered() -> None:
     assert detect_red_flag("孩子刚才烧抽了")["code"] == "child_emergency"
     assert detect_red_flag("老人突然半边身子麻")["code"] == "stroke"
     assert detect_red_flag("吃错药了")["code"] == "poisoning"
+    assert detect_red_flag("腹泻还肚子剧痛")["code"] == "digestive_emergency"
+    assert detect_red_flag("腹泻伴便血")["code"] == "digestive_emergency"
 
 
 def test_chunk_text_keeps_context() -> None:
@@ -43,9 +45,21 @@ def test_chunk_text_keeps_context() -> None:
     assert any("预约规则" in chunk for chunk in chunks)
 
 
-def test_hospital_prompt_requires_natural_slot_summary() -> None:
+def test_hospital_prompt_routes_service_intent_before_medical_questions() -> None:
     prompt = build_hospital_instructions("测试医院")
 
+    assert "医院客服专员" in prompt
+    assert "首要任务：先受理诉求" in prompt
+    assert "不预设用户是来看病的" in prompt
+    assert "不要默认先问“哪里不舒服”" in prompt
+    assert "就医场景只做科室路由" in prompt
+    assert "政策和医保问题：基于受控知识" in prompt
+    assert "就医问题有没有变成诊断或健康建议" in prompt
+    assert "不要用一句笼统的“建议及时就医”结束" in prompt
+    assert "禁止根据单一症状推测病因" in prompt
+    assert "禁止给家庭护理、饮食、补液" in prompt
+    assert "科室名称必须原样来自 search_departments" in prompt
+    assert "错误：“可能是吃坏东西" in prompt
     assert "不逐条复述 JSON" in prompt
     assert "不要把离散时段说成连续覆盖" in prompt
     assert "价格和号源类型不同要明确比较" in prompt
@@ -152,6 +166,39 @@ def test_slot_tools_use_exact_department_and_registration_codes() -> None:
         item["enum"] for item in registration["anyOf"] if "enum" in item
     )
     assert registration_values == ["普通号", "专家号"]
+
+
+def test_department_tool_only_allows_current_hospital_departments() -> None:
+    class FakeRepository:
+        def search_departments(self, **_: object) -> list[dict[str, object]]:
+            return [
+                {
+                    "code": "general-internal",
+                    "name": "内科",
+                    "score": 3,
+                    "match_reasons": ["症状关键词：腹泻"],
+                }
+            ]
+
+    tools = {
+        tool.name: tool
+        for tool in HospitalToolkit(
+            repository=FakeRepository(),  # type: ignore[arg-type]
+            conversation_id="test",
+        ).tools()
+    }
+    payload = json.loads(
+        tools["search_departments"].invoke(
+            {
+                "symptoms": "成人腹泻",
+                "age_years": 30,
+            }
+        )
+    )
+
+    assert payload["departments"][0]["name"] == "内科"
+    assert "不得补充消化内科" in payload["reply_rule"]
+    assert "继续询问是否需要查询最近的号源" in payload["reply_rule"]
 
 
 def test_booking_token_stays_in_server_side_toolkit() -> None:
