@@ -208,6 +208,76 @@
     "category": "policy",
     "department_code": null,
     "content": "当前演示支持科室建议、医生和号源查询、模拟预约、预约查询、取消、医院流程问答和模拟人工转接。不连接真实 HIS，不处理真实挂号、支付、医保结算、退款、发票、检查报告、住院排床、救护车调度或真人坐席。用户要求这些真实业务时，应明确说明能力边界，并视情况创建模拟人工工单。"
+  },
+  {
+    "source_id": "gastroenterology-guide",
+    "title": "消化内科就诊提示",
+    "category": "department_guide",
+    "department_code": "gastroenterology",
+    "content": "消化内科处理腹痛、腹胀、反酸、烧心、腹泻、便秘、恶心呕吐、便血黑便和肝功能异常等消化系统问题，也负责胃肠镜检查后的随访。剧烈腹痛、持续呕吐、大量便血或晕厥属于急症，应立即前往急诊，不等待普通门诊。客服只根据症状建议科室，不判断具体疾病。"
+  },
+  {
+    "source_id": "respiratory-guide",
+    "title": "呼吸内科就诊提示",
+    "category": "department_guide",
+    "department_code": "respiratory",
+    "content": "呼吸内科处理咳嗽、咳痰、咯血、气喘、呼吸困难、肺炎、支气管炎、哮喘、慢阻肺和肺结节随访。明显呼吸困难、口唇发紫或咯血量多时应立即急诊。普通感冒后久咳、慢性咳嗽和哮喘随访可以预约呼吸内科门诊。"
+  },
+  {
+    "source_id": "cardiology-guide",
+    "title": "心血管内科就诊提示",
+    "category": "department_guide",
+    "department_code": "cardiology",
+    "content": "心血管内科处理高血压、高血脂、心悸、心律失常以及冠心病和心衰的长期随访。正在发生胸痛、胸闷伴大汗、呼吸困难或晕厥时，应立即拨打 120 或前往急诊，不要等待心血管内科门诊号源。"
+  },
+  {
+    "source_id": "neurology-guide",
+    "title": "神经内科就诊提示",
+    "category": "department_guide",
+    "department_code": "neurology",
+    "content": "神经内科处理头痛、偏头痛、头晕、眩晕、手脚麻木、震颤、记忆力下降和脑血管病随访。突然出现口角歪斜、言语不清、一侧肢体无力或意识不清时，应按卒中急症处理，立即拨打 120。"
+  },
+  {
+    "source_id": "endocrinology-guide",
+    "title": "内分泌科就诊提示",
+    "category": "department_guide",
+    "department_code": "endocrinology",
+    "content": "内分泌科处理糖尿病、甲状腺疾病、甲状腺结节、痛风、高尿酸、骨质疏松和体重异常。初诊血糖或甲状腺指标异常可以先挂内分泌科；已经出现意识改变、严重脱水或明显心慌手抖伴高热时，应尽快急诊评估。"
+  },
+  {
+    "source_id": "orthopedics-guide",
+    "title": "骨科就诊提示",
+    "category": "department_guide",
+    "department_code": "orthopedics",
+ "content": "骨科处理骨折复查、关节痛、腰腿痛、颈椎病、肩膝运动损伤和扭伤。开放性骨折、严重外伤、骨头外露或伤后意识改变应立即前往急诊，不要自行搬动或按压患处。"
+  },
+  {
+    "source_id": "urology-guide",
+    "title": "泌尿外科就诊提示",
+    "category": "department_guide",
+    "department_code": "urology",
+    "content": "泌尿外科处理尿频、尿急、尿痛、排尿困难、血尿、尿失禁、泌尿系结石和前列腺问题。剧烈腰腹痛伴高热、无法排尿或大量血尿时应尽快急诊。普通排尿不适和结石随访可以预约泌尿外科门诊。"
+  },
+  {
+    "source_id": "anorectal-guide",
+    "title": "肛肠科就诊提示",
+    "category": "department_guide",
+    "department_code": "anorectal",
+    "content": "肛肠科处理痔疮、肛裂、肛瘘、肛门疼痛、肛周肿物和排便后滴血。大量便血、头晕心慌或肛周剧烈肿胀伴发热时应尽快急诊。客服不根据描述判断具体肛肠疾病，只建议就诊科室。"
+  },
+  {
+    "source_id": "psychology-guide",
+    "title": "精神心理科就诊提示",
+    "category": "department_guide",
+    "department_code": "psychology",
+    "content": "精神心理科处理焦虑、抑郁、强迫、失眠、情绪困扰和压力相关问题。存在自伤或伤人风险时，应立即联系身边可信任的人陪同，并拨打 120 或前往急诊，不要独处。客服不做心理诊断，也不评价用户的情绪或经历。"
+  },
+  {
+    "source_id": "rehabilitation-guide",
+    "title": "康复医学科就诊提示",
+    "category": "department_guide",
+    "department_code": "rehabilitation",
+    "content": "康复医学科提供脑卒中、脊髓损伤、骨折术后和慢性疼痛的康复评估与训练指导。康复训练应在医生和治疗师评估后进行，不要自行加大训练强度。突然出现的新发肢体无力或意识改变应按急症处理。"
   }
 ]
 
