@@ -18,15 +18,19 @@ class HospitalService:
         should_hash = (
             use_hash_embeddings
             or provider == "hash"
-            or (provider == "auto" and not settings.api_key)
+            or (provider == "auto" and not settings.resolved_hospital_embedding_api_key)
         )
         if should_hash:
             embedder: Any = HashEmbedder(settings.hospital_embedding_dim)
         else:
-            if not settings.api_key:
-                raise ValueError("DASHSCOPE_API_KEY is required for hospital embeddings")
+            embedding_api_key = settings.resolved_hospital_embedding_api_key
+            if not embedding_api_key:
+                raise ValueError(
+                    "HOSPITAL_EMBEDDING_API_KEY or DASHSCOPE_API_KEY is required "
+                    "for hospital embeddings"
+                )
             embedder = DashScopeEmbedder(
-                api_key=settings.api_key,
+                api_key=embedding_api_key,
                 base_url=settings.hospital_embedding_base_url,
                 model=settings.hospital_embedding_model,
                 dimensions=settings.hospital_embedding_dim,
