@@ -39,3 +39,15 @@ def test_public_config_hides_secret() -> None:
     assert "DASHSCOPE_API_KEY" not in str(payload)
     assert payload["audio"]["input"]["sample_rate"] == 16000
 
+
+def test_embedding_key_is_independent_and_falls_back() -> None:
+    fallback = make_settings()
+    assert fallback.resolved_hospital_embedding_api_key == "test-key"
+
+    dedicated = make_settings(HOSPITAL_EMBEDDING_API_KEY="embedding-key")
+    assert dedicated.resolved_hospital_embedding_api_key == "embedding-key"
+    assert dedicated.api_key == "test-key"
+
+    payload = dedicated.public_config(tools=[])
+    assert "embedding-key" not in str(payload)
+

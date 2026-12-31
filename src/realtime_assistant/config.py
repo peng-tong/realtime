@@ -131,6 +131,10 @@ class Settings(BaseSettings):
         default="https://dashscope.aliyuncs.com/compatible-mode/v1",
         validation_alias="HOSPITAL_EMBEDDING_BASE_URL",
     )
+    hospital_embedding_api_key: str | None = Field(
+        default=None,
+        validation_alias="HOSPITAL_EMBEDDING_API_KEY",
+    )
     hospital_embedding_model: str = Field(
         default="text-embedding-v3",
         validation_alias="HOSPITAL_EMBEDDING_MODEL",
@@ -161,6 +165,7 @@ class Settings(BaseSettings):
         "realtime_base_url",
         "general_llm_api_key",
         "hospital_field_key",
+        "hospital_embedding_api_key",
         "hospital_ops_dsn",
         "hospital_kb_dsn",
         mode="before",
@@ -202,6 +207,11 @@ class Settings(BaseSettings):
     def api_key(self) -> str | None:
         """返回内部使用的密钥别名，避免调用方依赖具体环境变量名。"""
         return self.dashscope_api_key
+
+    @property
+    def resolved_hospital_embedding_api_key(self) -> str | None:
+        """向量模型密钥；未单独配置时回落到 DashScope 主密钥。"""
+        return self.hospital_embedding_api_key or self.dashscope_api_key
 
     @property
     def resolved_general_llm_api_key(self) -> str | None:
