@@ -223,6 +223,7 @@ WebSocket 收发。但是工具本身仍应设置自己的超时和资源上限�
 | `HOSPITAL_EMBEDDING_MODEL` | `text-embedding-v3` | embedding 模型 |
 | `HOSPITAL_EMBEDDING_DIM` | `1024` | 向量维度 |
 | `HOSPITAL_EMBEDDING_PROVIDER` | `auto` | `dashscope`、`hash` 或自动选择 |
+| `HOSPITAL_FIELD_KEY` | 空 | 患者手机号 AES-GCM 加密密钥，32 字节 Base64 |
 
 ### 7.5 HTTP 与桌面端
 
