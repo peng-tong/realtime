@@ -142,6 +142,10 @@ class Settings(BaseSettings):
         default="auto",
         validation_alias="HOSPITAL_EMBEDDING_PROVIDER",
     )
+    hospital_field_key: str | None = Field(
+        default=None,
+        validation_alias="HOSPITAL_FIELD_KEY",
+    )
 
     # 本地 HTTP 服务和浏览器 CORS 配置。
     assistant_name: str = Field(default="小千", validation_alias="ASSISTANT_NAME")
@@ -156,6 +160,7 @@ class Settings(BaseSettings):
         "dashscope_workspace_id",
         "realtime_base_url",
         "general_llm_api_key",
+        "hospital_field_key",
         "hospital_ops_dsn",
         "hospital_kb_dsn",
         mode="before",

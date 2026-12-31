@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from realtime_assistant.config import Settings
+from realtime_assistant.hospital.crypto import FieldCipher
 from realtime_assistant.hospital.embeddings import DashScopeEmbedder, HashEmbedder
 from realtime_assistant.hospital.prompts import build_hospital_instructions
 from realtime_assistant.hospital.repository import HospitalRepository
@@ -31,10 +32,16 @@ class HospitalService:
                 dimensions=settings.hospital_embedding_dim,
             )
         self._settings = settings
+        field_cipher = (
+            FieldCipher(settings.hospital_field_key)
+            if settings.hospital_field_key
+            else None
+        )
         self._repository = HospitalRepository(
             ops_dsn=settings.hospital_ops_dsn,
             kb_dsn=settings.hospital_kb_dsn,
             embedder=embedder,
+            field_cipher=field_cipher,
         )
 
     @property

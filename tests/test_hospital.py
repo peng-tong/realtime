@@ -1,5 +1,9 @@
 import json
+from pathlib import Path
 
+import pytest
+
+from realtime_assistant.hospital.crypto import generate_field_key
 from realtime_assistant.hospital.presentation import summarize_doctors, summarize_slots
 from realtime_assistant.hospital.prompts import build_hospital_instructions
 from realtime_assistant.hospital.red_flags import detect_red_flag
@@ -147,7 +151,7 @@ def test_flat_slots_use_the_same_spoken_summary() -> None:
     assert "14点有号" in summary
 
 
-def test_slot_tools_use_exact_department_and_registration_codes() -> None:
+def test_slot_tools_use_string_department_and_registration_codes() -> None:
     tools = {
         tool.name: tool
         for tool in HospitalToolkit(
@@ -158,14 +162,55 @@ def test_slot_tools_use_exact_department_and_registration_codes() -> None:
     schema = tools["list_doctors"].args_schema.model_json_schema()
 
     department = schema["properties"]["department_code"]
-    assert "pediatrics" in department["enum"]
-    assert "PED" not in department["enum"]
+    assert department["type"] == "string"
+    assert "enum" not in department
 
     registration = schema["properties"]["registration_type"]
     registration_values = registration.get("enum") or next(
         item["enum"] for item in registration["anyOf"] if "enum" in item
     )
     assert registration_values == ["普通号", "专家号"]
+
+
+def test_department_tool_rejects_unknown_department_code() -> None:
+    class FakeRepository:
+        def department_exists(self, department_code: str) -> bool:
+            return department_code == "gastroenterology"
+
+    tools = {
+        tool.name: tool
+        for tool in HospitalToolkit(
+            repository=FakeRepository(),  # type: ignore[arg-type]
+            conversation_id="test",
+        ).tools()
+    }
+
+    rejected = json.loads(
+        tools["list_doctors"].invoke({"department_code": "cardiology"})
+    )
+    assert rejected["error"].startswith("医院没有科室")
+    assert "不要编造科室" in rejected["next_step"]
+
+
+def test_department_seed_data_covers_symptom_routing() -> None:
+    departments = json.loads(
+        Path(__file__).resolve().parents[1].joinpath(
+            "data", "hospital", "departments.json"
+        ).read_text(encoding="utf-8")
+    )
+    by_code = {item["code"]: item for item in departments}
+
+    assert len(departments) >= 20
+    assert "消化内科" == by_code["gastroenterology"]["name"]
+    assert "腹泻" in by_code["gastroenterology"]["symptom_keywords"]
+    assert "腹泻" not in by_code["general-internal"]["symptom_keywords"]
+    assert "咳嗽" in by_code["respiratory"]["symptom_keywords"]
+    assert "心悸" in by_code["cardiology"]["symptom_keywords"]
+    assert "头晕" in by_code["neurology"]["symptom_keywords"]
+    assert "血糖" in by_code["endocrinology"]["symptom_keywords"]
+    assert "腰痛" in by_code["orthopedics"]["symptom_keywords"]
+    assert "尿频" in by_code["urology"]["symptom_keywords"]
+    assert "焦虑" in by_code["psychology"]["symptom_keywords"]
 
 
 def test_department_tool_only_allows_current_hospital_departments() -> None:
@@ -201,17 +246,24 @@ def test_department_tool_only_allows_current_hospital_departments() -> None:
     assert "继续询问是否需要查询最近的号源" in payload["reply_rule"]
 
 
-def test_booking_token_stays_in_server_side_toolkit() -> None:
+def test_booking_token_stays_in_server_side_toolkit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOSPITAL_FIELD_KEY", generate_field_key())
+
     class FakeRepository:
         def __init__(self) -> None:
             self.confirmed: dict[str, str] | None = None
+            self.received: dict[str, object] = {}
 
-        def prepare_booking(self, **_: object) -> dict[str, object]:
+        def prepare_booking(self, **payload: object) -> dict[str, object]:
+            self.received = payload
             return {
                 "hold_id": "server-only-hold",
                 "confirmation_token": "server-only-token",
                 "appointment_no": "DEMO-ABC12345",
                 "status": "held",
+                "patient_name": "张*",
+                "patient_phone": "138****5678",
+                "patient_age": 30,
                 "department": "儿科",
                 "doctor": "刘子涵",
                 "clinic_date": "2026-12-21",
@@ -246,11 +298,24 @@ def test_booking_token_stays_in_server_side_toolkit() -> None:
         ).tools()
     }
 
-    prepared = json.loads(tools["prepare_booking"].invoke({"schedule_id": 7}))
+    prepared = json.loads(
+        tools["prepare_booking"].invoke(
+            {
+                "schedule_id": 7,
+                "patient_name": "张三",
+                "patient_phone": "13812345678",
+                "patient_age": 30,
+            }
+        )
+    )
     serialized = json.dumps(prepared, ensure_ascii=False)
     assert "server-only-hold" not in serialized
     assert "server-only-token" not in serialized
     assert prepared["hold_minutes"] == 10
+    assert prepared["booking"]["patient_phone"] == "138****5678"
+    assert prepared["booking"]["patient_name"] == "张*"
+    assert "13812345678" not in serialized
+    assert repository.received["patient_phone"] == "13812345678"
 
     tools["confirm_booking"].invoke({})
     assert repository.confirmed == {

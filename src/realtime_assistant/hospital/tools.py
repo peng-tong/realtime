@@ -13,18 +13,6 @@ from realtime_assistant.hospital.presentation import (
 from realtime_assistant.hospital.repository import HospitalRepository
 from realtime_assistant.tools import get_current_time
 
-DepartmentCode = Literal[
-    "general-internal",
-    "general-surgery",
-    "pediatrics",
-    "obgyn",
-    "dermatology",
-    "ophthalmology",
-    "ent",
-    "dentistry",
-    "emergency",
-    "tcm",
-]
 RegistrationType = Literal["普通号", "专家号"]
 
 
@@ -120,11 +108,21 @@ class HospitalToolkit:
 
     def _list_doctors_tool(self) -> BaseTool:
         def list_doctors(
-            department_code: DepartmentCode,
+            department_code: str,
             date_from: str | None = None,
             date_to: str | None = None,
             registration_type: RegistrationType | None = None,
         ) -> str:
+            if not self._repository.department_exists(department_code):
+                return _dump(
+                    {
+                        "error": f"医院没有科室：{department_code}",
+                        "next_step": (
+                            "不要编造科室。请先用 search_departments 重新确认"
+                            "当前医院真实存在的科室。"
+                        ),
+                    }
+                )
             result = self._repository.list_doctors(
                 department_code=department_code,
                 date_from=date_from,
@@ -150,8 +148,8 @@ class HospitalToolkit:
             name="list_doctors",
             description=(
                 "按科室和日期查询有剩余号源的医生及可预约时段。"
-                "department_code 必须原样使用 search_departments 返回的 code，"
-                "不能缩写成 PED、IM 等；registration_type 只能是普通号或专家号。"
+                "department_code 必须原样使用 search_departments 返回的 code；"
+                "registration_type 只能是普通号或专家号。"
                 "spoken_summary 已经按日期、医生、号源类型和价格归并，"
                 "回答时优先使用它；doctors 仅供选择具体 schedule_id。"
                 "不要逐条朗读 slots、schedule_id 或其他内部编号。"
@@ -160,11 +158,18 @@ class HospitalToolkit:
 
     def _list_slots_tool(self) -> BaseTool:
         def list_slots(
-            department_code: DepartmentCode | None = None,
+            department_code: str | None = None,
             doctor_code: str | None = None,
             date_from: str | None = None,
             date_to: str | None = None,
         ) -> str:
+            if department_code and not self._repository.department_exists(department_code):
+                return _dump(
+                    {
+                        "error": f"医院没有科室：{department_code}",
+                        "next_step": "请先用 search_departments 确认当前医院真实存在的科室。",
+                    }
+                )
             result = self._repository.list_slots(
                 department_code=department_code,
                 doctor_code=doctor_code,
@@ -233,12 +238,21 @@ class HospitalToolkit:
         )
 
     def _prepare_booking_tool(self) -> BaseTool:
-        def prepare_booking(schedule_id: int, idempotency_key: str | None = None) -> str:
+        def prepare_booking(
+            schedule_id: int,
+            patient_name: str,
+            patient_phone: str,
+            patient_age: int,
+            idempotency_key: str | None = None,
+        ) -> str:
             try:
                 result = self._repository.prepare_booking(
                     schedule_id=schedule_id,
                     conversation_id=self._conversation_id,
                     idempotency_key=idempotency_key,
+                    patient_name=patient_name,
+                    patient_phone=patient_phone,
+                    patient_age=patient_age,
                 )
             except ValueError as exc:
                 return _dump({"error": str(exc)})
@@ -256,8 +270,9 @@ class HospitalToolkit:
                     "hold_minutes": 10,
                     "requires_explicit_confirmation": result.get("status") == "held",
                     "next_step": (
-                        "用口语复核科室、医生、日期、时间、号源类型、挂号费和"
-                        "十分钟保留时间，然后等待用户明确确认。"
+                        "用口语复核就诊人脱敏姓名、手机号后四位、年龄、科室、医生、"
+                        "日期、时间、号源类型、挂号费和十分钟保留时间，"
+                        "然后等待用户明确确认。"
                     ),
                 }
             )
@@ -267,8 +282,10 @@ class HospitalToolkit:
             name="prepare_booking",
             description=(
                 "预占一个模拟号源并返回可口述的待确认摘要。内部预占信息留在服务端。"
-                "用户选定具体医生和时间后应立即调用；成功前不能声称已经留号。"
-                "调用成功后复核科室、医生、日期、时间、挂号费和十分钟保留时间，"
+                "调用前必须已收集就诊人姓名、手机号和年龄。"
+                "用户选定具体医生和时间且信息齐全后应立即调用；成功前不能声称已经留号。"
+                "调用成功后复核脱敏姓名、手机号后四位、年龄、科室、医生、日期、时间、"
+                "挂号费和十分钟保留时间，"
                 "等待用户明确确认后才能调用 confirm_booking。"
             ),
         )
