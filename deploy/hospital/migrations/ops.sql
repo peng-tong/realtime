@@ -68,6 +68,9 @@ CREATE TABLE IF NOT EXISTS ops.appointments (
     conversation_id text REFERENCES ops.conversations(id),
     schedule_id bigint NOT NULL REFERENCES ops.clinic_schedules(id),
     patient_ref text NOT NULL,
+    patient_name text NOT NULL,
+    patient_phone_encrypted text NOT NULL,
+    patient_age smallint NOT NULL CHECK (patient_age BETWEEN 0 AND 120),
     patient_display_name text NOT NULL DEFAULT '匿名用户',
     status text NOT NULL DEFAULT 'held'
         CHECK (status IN ('held', 'booked', 'cancelled', 'expired')),

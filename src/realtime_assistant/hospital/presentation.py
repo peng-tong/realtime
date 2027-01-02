@@ -136,6 +136,9 @@ def public_booking_payload(payload: dict[str, Any]) -> dict[str, Any]:
     allowed = (
         "appointment_no",
         "status",
+        "patient_name",
+        "patient_phone",
+        "patient_age",
         "department",
         "doctor",
         "title",

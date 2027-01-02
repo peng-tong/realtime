@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from realtime_assistant.config import Settings
+from realtime_assistant.hospital.crypto import FieldCipher
 from realtime_assistant.hospital.embeddings import DashScopeEmbedder, HashEmbedder
 from realtime_assistant.hospital.prompts import build_hospital_instructions
 from realtime_assistant.hospital.repository import HospitalRepository
@@ -17,24 +18,34 @@ class HospitalService:
         should_hash = (
             use_hash_embeddings
             or provider == "hash"
-            or (provider == "auto" and not settings.api_key)
+            or (provider == "auto" and not settings.resolved_hospital_embedding_api_key)
         )
         if should_hash:
             embedder: Any = HashEmbedder(settings.hospital_embedding_dim)
         else:
-            if not settings.api_key:
-                raise ValueError("DASHSCOPE_API_KEY is required for hospital embeddings")
+            embedding_api_key = settings.resolved_hospital_embedding_api_key
+            if not embedding_api_key:
+                raise ValueError(
+                    "HOSPITAL_EMBEDDING_API_KEY or DASHSCOPE_API_KEY is required "
+                    "for hospital embeddings"
+                )
             embedder = DashScopeEmbedder(
-                api_key=settings.api_key,
+                api_key=embedding_api_key,
                 base_url=settings.hospital_embedding_base_url,
                 model=settings.hospital_embedding_model,
                 dimensions=settings.hospital_embedding_dim,
             )
         self._settings = settings
+        field_cipher = (
+            FieldCipher(settings.hospital_field_key)
+            if settings.hospital_field_key
+            else None
+        )
         self._repository = HospitalRepository(
             ops_dsn=settings.hospital_ops_dsn,
             kb_dsn=settings.hospital_kb_dsn,
             embedder=embedder,
+            field_cipher=field_cipher,
         )
 
     @property

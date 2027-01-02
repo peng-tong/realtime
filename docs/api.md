@@ -9,8 +9,8 @@
 1. 建立 WebSocket。
 2. 发送第一条文本消息 `start`。
 3. 等待 `ready`。
-4. 开始发送 16kHz PCM 二进制帧。
-5. 接收 24kHz PCM 二进制帧和 JSON 事件。
+4. `capabilities.audio=true` 时发送 16kHz PCM 二进制帧；纯文字模式跳过此步。
+5. 接收 JSON 事件；语音模式还会接收 24kHz PCM 二进制帧。
 
 `start`：
 
@@ -28,7 +28,9 @@
 
 字段都可以省略。`mode` 支持 `hospital` 和 `general`，省略时为 `general`。桌面端会优先使用服务端返回的 `default_mode`。`instructions` 用于覆盖服务端默认提示词，最多 8000 字符。
 
-医院模式要求服务端已经配置 `HOSPITAL_OPS_DSN`、`HOSPITAL_KB_DSN` 并完成 seed，同时仍需要有效 `DASHSCOPE_API_KEY` 建立实时语音会话。
+医院模式要求服务端已经配置 `HOSPITAL_OPS_DSN`、`HOSPITAL_KB_DSN` 并完成 seed。
+模型凭据取决于 `CONVERSATION_ENGINE`：`realtime` 使用 `DASHSCOPE_API_KEY`，
+`general` 使用 `GENERAL_LLM_API_KEY`，未配置时后者复用 `DASHSCOPE_API_KEY`。
 
 `ready`：
 
@@ -37,6 +39,7 @@
   "type": "ready",
   "session_id": "s_abc123",
   "provider": "dashscope",
+  "engine": "realtime",
   "model": "qwen-audio-3.0-realtime-plus",
   "voice": "longanqian",
   "assistant_name": "小千",
@@ -56,6 +59,12 @@
       "channels": 1
     }
   },
+  "capabilities": {
+    "audio": true,
+    "text_input": true,
+    "streaming": true,
+    "engine": "realtime"
+  },
   "tools": [
     "search_departments",
     "search_knowledge",
@@ -68,6 +77,9 @@
 }
 ```
 
+- `capabilities.audio=false` 表示服务端只启用文字，此时 `audio` 为 `null`。
+- `engine=general` 时固定 `capabilities.audio=false`、`voice=null`，模型调用使用
+  `/chat/completions` SSE，但仍复用同一套 `transcript`、`tool` 和 `response_done` 事件。
 - `mode=general` 时 `conversation_id` 和 `hospital_name` 为 `null`。
 - `tools` 是本次会话实际可调用的工具白名单。
 
@@ -75,9 +87,9 @@
 
 | 类型 | 方向 | 说明 |
 | --- | --- | --- |
-| `binary` | C -> S | 16kHz、16bit、单声道 PCM。建议 100ms 一包。 |
+| `binary` | C -> S | 16kHz、16bit、单声道 PCM。仅语音模式可用，建议 100ms 一包。 |
 | `start` | C -> S | 必须第一条。配置音色、VAD、提示词。 |
-| `commit` | C -> S | 手动模式下提交音频并触发推理。 |
+| `commit` | C -> S | 语音模式下手动提交音频并触发推理。 |
 | `cancel` | C -> S | 取消当前回复，服务端会清空前端播放缓冲。 |
 | `text` | C -> S | `{"type":"text","text":"..."}`，发送文字消息。 |
 | `ping` | C -> S | 应用层心跳，返回 `pong`。 |
@@ -89,13 +101,24 @@
 | `ready` | 会话已建立。 |
 | `state` | `listening` / `thinking` / `speaking` / `idle`。 |
 | `transcript` | 转写或字幕增量。 |
-| `speech_started` | 用户开始说话，前端应立即清空播放缓冲。 |
+| `speech_started` | 语音模式下用户开始说话，前端应立即清空播放缓冲。 |
 | `playback_clear` | 前端应清空播放缓冲。 |
 | `response_done` | 一轮模型回复结束。 |
 | `tool` | 工具调用状态。 |
 | `safety_alert` | 医院模式命中紧急红旗规则。 |
 | `error` | 非致命或致命错误。 |
-| `binary` | 24kHz、16bit、单声道 PCM 音频。 |
+| `binary` | 语音模式下的 24kHz、16bit、单声道 PCM 音频。 |
+
+纯文字模式下发送二进制音频或 `commit` 会返回非致命错误：
+
+```json
+{
+  "type": "error",
+  "code": "audio_disabled",
+  "message": "当前为纯文字模式，未启用语音输入",
+  "fatal": false
+}
+```
 
 `transcript`：
 
@@ -216,8 +239,9 @@
 
 ## 前端迁移要点
 
+- 先读取 `/api/config` 或 `ready.capabilities.audio`，只在语音模式初始化麦克风和扬声器。
 - 浏览器用 `AudioWorklet` 或 `ScriptProcessor` 采集麦克风，重采样到 16kHz 后发送二进制 `ArrayBuffer`。
-- 接收二进制后，用 `AudioContext({sampleRate: 24000})` 或重采样播放 24kHz PCM。
+- 语音模式下，接收二进制后，用 `AudioContext({sampleRate: 24000})` 或重采样播放 24kHz PCM。
 - 收到 `speech_started` / `playback_clear` 时立即停止当前播放源。
 - API Key 永远不要放到前端；前端只连接本项目后端。
 - 跨域部署时在 `.env` 的 `CORS_ORIGINS` 中加入前端域名。

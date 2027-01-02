@@ -260,15 +260,21 @@ def main() -> None:
     should_hash = (
         args.hash_embeddings
         or settings.hospital_embedding_provider == "hash"
-        or (settings.hospital_embedding_provider == "auto" and not settings.api_key)
+        or (
+            settings.hospital_embedding_provider == "auto"
+            and not settings.resolved_hospital_embedding_api_key
+        )
     )
     if should_hash:
         embedder: Any = HashEmbedder(settings.hospital_embedding_dim)
     else:
-        if not settings.api_key:
-            raise SystemExit("DASHSCOPE_API_KEY is required for embedding")
+        embedding_api_key = settings.resolved_hospital_embedding_api_key
+        if not embedding_api_key:
+            raise SystemExit(
+                "HOSPITAL_EMBEDDING_API_KEY or DASHSCOPE_API_KEY is required for embedding"
+            )
         embedder = DashScopeEmbedder(
-            api_key=settings.api_key,
+            api_key=embedding_api_key,
             base_url=settings.hospital_embedding_base_url,
             model=settings.hospital_embedding_model,
             dimensions=settings.hospital_embedding_dim,

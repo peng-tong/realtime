@@ -1,3 +1,9 @@
+"""桌面端与本地 FastAPI 后端之间的线程化 WebSocket 客户端。
+
+asyncio 事件循环运行在独立线程中；Tkinter 主线程通过线程安全方法投递消息。
+所有接收事件通过 ``on_event`` 回调交给 UI 的事件队列，避免跨线程操作控件。
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -16,7 +22,7 @@ EventSink = Callable[[dict[str, Any] | bytes], None]
 
 
 class BackendClient:
-    """Threaded WebSocket client. The UI thread never blocks on asyncio."""
+    """线程化 WebSocket 客户端，UI 线程不会阻塞在 asyncio 事件循环上。"""
 
     def __init__(self, on_event: EventSink) -> None:
         self._on_event = on_event
@@ -28,6 +34,7 @@ class BackendClient:
         self._closing = threading.Event()
 
     def start(self, url: str, start_payload: dict[str, Any]) -> None:
+        """启动后台线程和事件循环；重复启动会被忽略。"""
         if self._thread is not None and self._thread.is_alive():
             return
         self._thread = threading.Thread(
@@ -40,6 +47,7 @@ class BackendClient:
         self._loop_ready.wait(timeout=2)
 
     def _thread_main(self, url: str, start_payload: dict[str, Any]) -> None:
+        """后台线程入口，创建并运行该客户端专用的 asyncio 循环。"""
         loop = asyncio.new_event_loop()
         self._loop = loop
         asyncio.set_event_loop(loop)
@@ -62,6 +70,7 @@ class BackendClient:
                 self._loop = None
 
     async def _main(self, url: str, start_payload: dict[str, Any]) -> None:
+        """连接后端、发送首包，并持续把下行消息投递给 UI 事件队列。"""
         try:
             self._ws = await websockets.connect(
                 url,
@@ -81,6 +90,7 @@ class BackendClient:
             await self._ws.close()
             return
 
+        # 32 个 100 ms 分片约 3.2 秒；队列满时丢弃最旧数据以保持实时性。
         self._audio_queue = asyncio.Queue(maxsize=32)
         await self._ws.send(json.dumps(start_payload, ensure_ascii=False))
         sender_task = asyncio.create_task(self._audio_sender(), name="audio-sender")
@@ -105,6 +115,7 @@ class BackendClient:
                 self._on_event({"type": "transport_closed", "reason": "connection ended"})
 
     async def _audio_sender(self) -> None:
+        """顺序发送上行音频；``None`` 是发送任务退出哨兵。"""
         if self._ws is None or self._audio_queue is None:
             return
         while True:
@@ -114,6 +125,7 @@ class BackendClient:
             await self._ws.send(data)
 
     def send_audio(self, data: bytes) -> None:
+        """从任意线程安全地投递一帧 PCM。"""
         loop = self._loop
         if loop is None or self._closing.is_set():
             return
@@ -123,6 +135,7 @@ class BackendClient:
             pass
 
     def _enqueue_audio(self, data: bytes) -> None:
+        """在 asyncio 线程中入队；队列满时先淘汰一帧旧音频。"""
         queue = self._audio_queue
         if queue is None:
             return
@@ -137,6 +150,7 @@ class BackendClient:
             pass
 
     def send_json(self, payload: dict[str, Any]) -> None:
+        """从任意线程投递 JSON 控制命令。"""
         loop = self._loop
         ws = self._ws
         if loop is None or ws is None or self._closing.is_set():
@@ -149,6 +163,7 @@ class BackendClient:
             pass
 
     def stop(self) -> None:
+        """请求关闭连接，并等待后台线程短暂退出。"""
         self._closing.set()
         loop = self._loop
         ws = self._ws

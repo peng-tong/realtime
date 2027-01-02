@@ -14,13 +14,28 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
 from realtime_assistant.hospital.cache import TTLCache
+from realtime_assistant.hospital.crypto import (
+    FieldCipher,
+    decrypt_phone,
+    encrypt_phone,
+    mask_name,
+    mask_phone,
+)
 from realtime_assistant.hospital.embeddings import vector_literal
 
 _CLINIC_TIMEZONE = ZoneInfo("Asia/Shanghai")
 
 
 class HospitalRepository:
-    def __init__(self, *, ops_dsn: str, kb_dsn: str, embedder: Any) -> None:
+    def __init__(
+        self,
+        *,
+        ops_dsn: str,
+        kb_dsn: str,
+        embedder: Any,
+        field_cipher: FieldCipher | None = None,
+    ) -> None:
+        self._cipher = field_cipher
         self._ops_pool = ConnectionPool(
             conninfo=ops_dsn,
             min_size=1,
@@ -132,6 +147,15 @@ class HospitalRepository:
         self._static_cache.set(key, result)
         return result
 
+    def department_exists(self, department_code: str) -> bool:
+        """判断科室是否属于当前医院，防止模型编造科室代码。"""
+        with self._ops() as conn:
+            row = conn.execute(
+                "select 1 from ops.departments where code = %s and active",
+                (department_code,),
+            ).fetchone()
+        return row is not None
+
     def search_departments(
         self,
         *,
@@ -167,7 +191,8 @@ class HospitalRepository:
                         reasons.append(f"别名匹配：{alias}")
                 for keyword in keywords:
                     if keyword and keyword in query:
-                        score += 3
+                        # 更长的症状关键词通常代表更具体的科室，优先于泛化科室。
+                        score += 3 + min(len(keyword), 6) * 0.4
                         reasons.append(f"症状关键词：{keyword}")
                 if department["description"] and query in str(department["description"]).lower():
                     score += 1
@@ -364,7 +389,20 @@ class HospitalRepository:
         schedule_id: int,
         conversation_id: str,
         idempotency_key: str | None = None,
+        patient_name: str,
+        patient_phone: str,
+        patient_age: int,
     ) -> dict[str, Any]:
+        name = str(patient_name).strip()
+        if not name:
+            raise ValueError("请提供就诊人姓名")
+        if len(name) > 30:
+            raise ValueError("就诊人姓名过长")
+        age = int(patient_age)
+        if not 0 <= age <= 120:
+            raise ValueError("就诊人年龄应在 0 到 120 岁之间")
+        phone_encrypted = encrypt_phone(patient_phone, self._cipher)
+        display_name = mask_name(name)
         self._expire_stale_holds()
         key = idempotency_key or f"{conversation_id}:{schedule_id}"
         token = secrets.token_urlsafe(18)
@@ -453,8 +491,13 @@ class HospitalRepository:
                 """
                 insert into ops.appointments (
                     id, appointment_no, conversation_id, schedule_id, patient_ref,
+                    patient_name, patient_phone_encrypted, patient_age,
+                    patient_display_name,
                     status, idempotency_key, confirmation_token_hash, expires_at
-                ) values (%s, %s, %s, %s, %s, 'held', %s, %s, %s)
+                ) values (
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                    'held', %s, %s, %s
+                )
                 """,
                 (
                     appointment_id,
@@ -462,6 +505,10 @@ class HospitalRepository:
                     conversation_id,
                     schedule_id,
                     patient_ref,
+                    name,
+                    phone_encrypted,
+                    age,
+                    display_name,
                     key,
                     token_hash,
                     expires_at,
@@ -720,15 +767,21 @@ class HospitalRepository:
             )
             appointment_id = uuid4()
             appointment_no_new = f"DEMO-{uuid4().hex[:8].upper()}"
-            patient_ref = f"demo-{uuid4().hex[:8]}"
+            patient_ref = old["patient_ref"]
             expires_at = datetime.now(UTC) + timedelta(minutes=10)
             conn.execute(
                 """
                 insert into ops.appointments (
                     id, appointment_no, conversation_id, schedule_id, patient_ref,
+                    patient_name, patient_phone_encrypted, patient_age,
+                    patient_display_name,
                     status, idempotency_key, confirmation_token_hash, expires_at,
                     supersedes_appointment_id
-                ) values (%s, %s, %s, %s, %s, 'held', %s, %s, %s, %s)
+                ) values (
+                    %s, %s, %s, %s, %s,
+                    %s, %s, %s, %s,
+                    'held', %s, %s, %s, %s
+                )
                 """,
                 (
                     appointment_id,
@@ -736,6 +789,10 @@ class HospitalRepository:
                     conversation_id,
                     schedule_id,
                     patient_ref,
+                    old["patient_name"],
+                    old["patient_phone_encrypted"],
+                    old["patient_age"],
+                    old.get("patient_display_name") or "匿名用户",
                     key,
                     token_hash,
                     expires_at,
@@ -1158,6 +1215,16 @@ class HospitalRepository:
             "hold_id": str(row["id"]),
             "appointment_no": row["appointment_no"],
             "status": status,
+            "patient_name": row.get("patient_display_name")
+            or mask_name(row.get("patient_name") or "匿名用户"),
+            "patient_phone": (
+                mask_phone(
+                    decrypt_phone(row["patient_phone_encrypted"], self._cipher)
+                )
+                if row.get("patient_phone_encrypted")
+                else None
+            ),
+            "patient_age": row.get("patient_age"),
             "department": row.get("department_name"),
             "department_code": row.get("department_code"),
             "doctor": row.get("doctor_name"),
